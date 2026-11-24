@@ -18,7 +18,7 @@ export function quoteRoutes(d: Deps) {
       const parsed = QuoteRequestSchema.safeParse(body);
       if (!parsed.success) return problem(422, "dados inválidos", parsed.error.flatten());
 
-      const out = await createQuote(d.db, user.id, key, parsed.data, traceIdOf(request));
+      const out = await createQuote(d.db, user.id, key, parsed.data, { traceId: traceIdOf(request) });
       if (out.kind === "conflict") return problem(409, "Idempotency-Key já usada com outro corpo");
       set.status = out.kind === "created" ? 201 : 200;
       return toView(out.quote);

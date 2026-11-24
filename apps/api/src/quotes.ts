@@ -46,8 +46,9 @@ export async function createQuote(
   brokerId: string,
   key: string,
   data: QuoteRequest,
-  traceId?: string,
+  opts: { traceId?: string; renewalOfId?: string } = {},
 ): Promise<CreateOutcome> {
+  const { traceId, renewalOfId } = opts;
   const hash = await requestHash(data);
   const existing = async (): Promise<CreateOutcome | null> => {
     const q = await db.quote.findUnique({ where: { brokerId_idempotencyKey: { brokerId, idempotencyKey: key } }, include });
@@ -74,6 +75,7 @@ export async function createQuote(
           customerId: customer.id,
           idempotencyKey: key,
           requestHash: hash,
+          renewalOfId,
           request: { vehicle: data.vehicle, coverages: data.coverages },
           results: { create: providers.map((p) => ({ providerId: p.id })) },
           events: { create: { type: "quote.requested", payload: { providers: providers.map((p) => p.code) } } },

@@ -3,6 +3,7 @@ import pino from "pino";
 import type { PrismaClient } from "@cotaseg/database";
 import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
 import { emailHandler } from "./handlers/email";
+import { policyHandler } from "./handlers/policy";
 import { quoteHandler } from "./handlers/quote";
 import { mailerFromEnv, type Mailer } from "./mailer";
 import { relayBatch } from "./outbox-relay";
@@ -40,15 +41,17 @@ export async function startWorker(o: WorkerOptions) {
       defaultTimeoutMs: o.timeoutMs ?? 3_000,
       newBreaker: o.breaker ?? (() => new CircuitBreaker()),
     }),
+    policyHandler({ db: o.db, providers: o.providers, timeoutMs: o.timeoutMs ?? 3_000 }),
     emailHandler(o.db, o.mailer ?? mailerFromEnv(log)),
   ];
 
   // Um canal por fila: o prefetch é por canal, então cada tipo de job tem o seu teto.
   const consumers: { ch: amqp.ConfirmChannel; tag: string }[] = [];
+  const inflight = new Set<Promise<unknown>>();
   for (const h of handlers) {
     const ch = await conn.createConfirmChannel();
     await ch.prefetch(o.concurrency ?? 10);
-    consumers.push({ ch, tag: await consume(ch, h, retryDelaysMs, log) });
+    consumers.push({ ch, tag: await consume(ch, h, retryDelaysMs, log, inflight) });
   }
 
   let stopped = false;
@@ -71,6 +74,7 @@ export async function startWorker(o: WorkerOptions) {
       stopped = true;
       for (const c of consumers) await c.ch.cancel(c.tag);
       await relayLoop;
+      await Promise.allSettled([...inflight]);
       await conn.close();
     },
   };

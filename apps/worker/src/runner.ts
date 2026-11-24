@@ -30,10 +30,17 @@ export interface JobHandler<T> {
  * Erro inesperado (banco fora, bug) segue o mesmo caminho do transitório: backoff e, no fim,
  * DLQ — mensagem venenosa não fica girando para sempre.
  */
-export async function consume<T>(ch: ConfirmChannel, h: JobHandler<T>, retryDelaysMs: number[], baseLog: Logger) {
+export async function consume<T>(ch: ConfirmChannel, h: JobHandler<T>, retryDelaysMs: number[], baseLog: Logger, inflight: Set<Promise<unknown>>) {
   const q = queues(h.kind);
-  const { consumerTag } = await ch.consume(q.main, async (msg) => {
+  const { consumerTag } = await ch.consume(q.main, (msg) => {
     if (!msg) return;
+    // Rastreia o job em andamento para o shutdown esperar por ele antes de fechar o canal.
+    const p = run(msg).finally(() => inflight.delete(p));
+    inflight.add(p);
+  });
+  return consumerTag;
+
+  async function run(msg: import("amqplib").ConsumeMessage) {
     let job: Job<T>;
     try {
       job = { attempt: 1, ...JSON.parse(msg.content.toString()) };
@@ -65,9 +72,13 @@ export async function consume<T>(ch: ConfirmChannel, h: JobHandler<T>, retryDela
       } catch (fatal) {
         // Nem o retry deu para registrar (broker/banco fora): devolve e tenta mais tarde.
         log.error({ err: fatal }, "falha ao reagendar, devolvendo à fila");
-        setTimeout(() => ch.nack(msg, false, true), 1_000);
+        await Bun.sleep(1_000);
+        try {
+          ch.nack(msg, false, true);
+        } catch {
+          // Canal já fechado: o broker reentrega sozinho a mensagem sem ack.
+        }
       }
     }
-  });
-  return consumerTag;
+  }
 }

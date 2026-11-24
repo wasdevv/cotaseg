@@ -5,6 +5,7 @@ import { makeDeps, type Deps } from "./context";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { customerRoutes } from "./routes/customers";
+import { policyRoutes } from "./routes/policies";
 import { quoteRoutes } from "./routes/quotes";
 
 export function createApp(input: Omit<Deps, "jwt">) {
@@ -16,5 +17,6 @@ export function createApp(input: Omit<Deps, "jwt">) {
     .use(authRoutes(d))
     .use(quoteRoutes(d))
     .use(customerRoutes(d))
+    .use(policyRoutes(d))
     .use(adminRoutes(d));
 }

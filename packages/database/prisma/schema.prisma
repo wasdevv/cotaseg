@@ -48,6 +48,8 @@ model User {
   sessions     Session[]
   resetTokens  PasswordResetToken[]
   uploads      CustomerDocument[]
+  brokered     Policy[]   @relation("PolicyBroker")
+  requested    Policy[]   @relation("PolicyRequester")
 
   @@map("users")
 }
@@ -70,6 +72,7 @@ model Customer {
   account   User?     @relation("CustomerAccount", fields: [userId], references: [id])
   quotes    Quote[]
   documents CustomerDocument[]
+  policies  Policy[]
 
   // O mesmo CPF pode ser cliente de dois corretores; cada um vê só o seu cadastro.
   @@unique([brokerId, cpf])
@@ -85,6 +88,7 @@ model InsuranceProvider {
   /// Timeout por seguradora, editável no painel; null = padrão do worker.
   timeoutMs Int?          @map("timeout_ms")
   results   QuoteResult[]
+  policies  Policy[]
 
   @@map("insurance_providers")
 }
@@ -97,11 +101,15 @@ model Quote {
   request        Json
   idempotencyKey String        @map("idempotency_key")
   requestHash    String        @map("request_hash") @db.Char(64)
+  /// Cotação aberta pela renovação de uma apólice.
+  renewalOfId    String?       @map("renewal_of_id") @db.Uuid
   createdAt      DateTime      @default(now()) @map("created_at")
   broker         User          @relation(fields: [brokerId], references: [id])
   customer       Customer      @relation(fields: [customerId], references: [id])
+  renewalOf      Policy?       @relation("Renewal", fields: [renewalOfId], references: [id])
   results        QuoteResult[]
   events         QuoteEvent[]
+  policies       Policy[]
 
   @@unique([brokerId, idempotencyKey])
   @@index([brokerId, createdAt(sort: Desc)])
@@ -121,6 +129,7 @@ model QuoteResult {
   updatedAt    DateTime          @updatedAt @map("updated_at")
   quote        Quote             @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   provider     InsuranceProvider @relation(fields: [providerId], references: [id])
+  policy       Policy?
 
   @@unique([quoteId, providerId])
   @@map("quote_results")
@@ -233,4 +242,51 @@ model CustomerDocument {
 
   @@index([customerId])
   @@map("customer_documents")
+}
+
+enum PolicyStatus {
+  PENDING
+  PROCESSING
+  ACTIVE
+  REJECTED
+  CANCELLED
+}
+
+model Policy {
+  id                String            @id @default(uuid()) @db.Uuid
+  quoteId           String            @map("quote_id") @db.Uuid
+  resultId          String            @unique @map("result_id") @db.Uuid
+  customerId        String            @map("customer_id") @db.Uuid
+  brokerId          String            @map("broker_id") @db.Uuid
+  providerId        String            @map("provider_id") @db.Uuid
+  requestedById     String            @map("requested_by_id") @db.Uuid
+  idempotencyKey    String            @map("idempotency_key")
+  status            PolicyStatus      @default(PENDING)
+  premiumCents      Int               @map("premium_cents")
+  installments      Int
+  policyNumber      String?           @unique @map("policy_number")
+  protocol          String?
+  startsAt          DateTime?         @map("starts_at") @db.Date
+  endsAt            DateTime?         @map("ends_at") @db.Date
+  rejectionReason   String?           @map("rejection_reason")
+  /// Última falha de integração; com status PROCESSING significa "emissão não confirmada".
+  lastError         String?           @map("last_error")
+  cancelRequestedAt DateTime?         @map("cancel_requested_at")
+  cancelReason      String?           @map("cancel_reason")
+  cancelledAt       DateTime?         @map("cancelled_at")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+  quote             Quote             @relation(fields: [quoteId], references: [id])
+  result            QuoteResult       @relation(fields: [resultId], references: [id])
+  customer          Customer          @relation(fields: [customerId], references: [id])
+  broker            User              @relation("PolicyBroker", fields: [brokerId], references: [id])
+  requestedBy       User              @relation("PolicyRequester", fields: [requestedById], references: [id])
+  provider          InsuranceProvider @relation(fields: [providerId], references: [id])
+  renewals          Quote[]           @relation("Renewal")
+
+  @@unique([requestedById, idempotencyKey])
+  @@index([brokerId, status])
+  @@index([customerId])
+  @@index([quoteId])
+  @@map("policies")
 }
