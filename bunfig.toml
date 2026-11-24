@@ -1,2 +1,4 @@
 [test]
+# Só a suíte do bun; e2e/*.spec.ts é do Playwright.
+root = "tests"
 preload = ["./tests/setup.ts"]

@@ -1,143 +1,167 @@
 # cotaseg
 
-Cotação de seguro auto em várias seguradoras ao mesmo tempo. O corretor preenche um formulário,
-a API grava a cotação e responde na hora; workers consultam cada seguradora em paralelo, cada uma
-com seu contrato, e a tela acompanha o resultado chegando.
+Plataforma de cotação, contratação e gestão de seguro auto para corretoras que trabalham com várias seguradoras.
+O corretor cota uma vez e recebe a resposta de todas. Contrata a melhor, acompanha a emissão, as parcelas e o
+cancelamento, e o segurado tem o próprio acesso.
 
-O foco é a parte difícil: **integrar seguradoras que falham de jeitos diferentes sem que uma derrube
-as outras, sem perder mensagem e sem processar nada duas vezes.**
+A parte difícil é o centro do projeto: **cada seguradora tem API, formato e jeito de falhar diferentes, e
+nenhuma delas pode derrubar as outras, perder uma mensagem, emitir duas apólices ou cobrar duas vezes.**
+
+| Painel | Cotação com uma seguradora fora do ar | Apólice e parcelas |
+|---|---|---|
+| ![Painel](docs/screenshots/painel.png) | ![Cotação](docs/screenshots/cotacao.png) | ![Apólice](docs/screenshots/apolice.png) |
+
+> As seguradoras (Atlas, Boreal, Cobalto) e o gateway de pagamento são **fictícios**. Um simulador HTTP
+> imita cada um com contrato próprio e falhas controláveis, e é contra ele que os testes rodam.
+
+## Arquitetura
 
 ```mermaid
 flowchart LR
-  W[Next.js] -->|POST /quotes + Idempotency-Key| A[API Elysia]
-  A -->|1 transação: quote + results + outbox| P[(PostgreSQL)]
+  W[Next.js] -->|REST + JWT| A[API Elysia]
+  A -->|uma transação: estado + outbox| P[(PostgreSQL)]
   R[Relay do outbox] -->|SKIP LOCKED| P
-  R -->|publish + confirm| Q{{RabbitMQ provider.jobs}}
+  R -->|publish + confirm| Q{{RabbitMQ}}
   Q --> K[Worker]
-  K -->|timeout + circuit breaker| S1[Atlas]
-  K --> S2[Boreal]
-  K --> S3[Cobalto]
-  K -->|falha transitória| RT{{retry 1s / 4s / 16s}} -->|TTL + dead-letter| Q
-  K -->|esgotou| DLQ{{provider.dlq}}
-  K -->|UPDATE guardado| P
-  W -->|polling GET /quotes/:id| A
+  K -->|timeout + circuit breaker| S[Seguradoras]
+  K -->|cobrança idempotente| G[Gateway de pagamento]
+  G -->|webhook assinado HMAC| A
+  K -.->|conciliação de webhook perdido| G
+  K -->|SES| E[E-mail]
+  A -->|URL assinada| S3[(S3)]
 ```
+
+Cada tipo de job (`quote`, `policy`, `payment`, `email`) tem fila principal, filas de espera para o backoff
+(1s → 4s → 16s, uma fila por degrau) e DLQ. Nenhuma requisição HTTP espera seguradora nem gateway.
+
+| Módulo | O que tem |
+|---|---|
+| Clientes | carteira por corretor, busca por nome/CPF, histórico de alterações, documentos (PDF/JPEG/PNG) com URL que expira, convite do segurado |
+| Cotações | uma requisição consulta todas as seguradoras ativas em paralelo; comparação e linha do tempo ao vivo |
+| Seguradoras | adapter por seguradora (Strategy + Adapter), timeout configurável no painel, circuit breaker |
+| Apólices | contratação, emissão assíncrona idempotente, recusa, cancelamento, renovação |
+| Pagamentos | parcelas, cobrança no gateway, webhook assinado, conciliação, nova tentativa após recusa |
+| Administração | usuários e convites, perfis ADMIN/BROKER/CUSTOMER, liga/desliga seguradora |
+| Relatórios | painel com conversão, receita e latência p95 por seguradora; relatório mensal em CSV |
+| Auditoria | quem fez o quê, quando, com antes/depois; tela de operação com o que está parado |
 
 ## Stack
 
-Bun · TypeScript · ElysiaJS · Prisma · PostgreSQL · RabbitMQ (amqplib) · Next.js 15 · React 19 ·
-Tailwind v4 · Zod (schemas compartilhados entre front e back) · jose (JWT) · pino · bun test · GitHub Actions.
+Bun · TypeScript · ElysiaJS · Prisma · PostgreSQL · RabbitMQ · Next.js 15 · React 19 · Tailwind v4 ·
+Zod (schemas compartilhados entre front e back) · pino · Sentry (opcional) · Playwright · Docker ·
+Terraform (AWS: ECS Fargate, RDS, Amazon MQ, S3, SES, ALB, ACM) · GitHub Actions.
 
 ```
 apps/
-  api/            Elysia: auth, cotações, admin de seguradoras, Swagger em /docs
-  worker/         relay do outbox + consumidor das filas
-  insurers-sim/   três seguradoras fictícias por HTTP, com falha controlável
-  web/            Next.js: login, formulário, acompanhamento da cotação
+  api/            Elysia: auth, clientes, cotações, apólices, pagamentos, painel, admin, Swagger em /docs
+  worker/         relay do outbox, consumidores por tipo de job, agendador de cobrança, conciliação
+  insurers-sim/   três seguradoras fictícias + gateway de pagamento sandbox, com falhas controláveis
+  web/            Next.js
 packages/
-  contracts/      schemas Zod e tipos usados pelo front e pelo back
-  database/       schema Prisma, migrations, seed
-  providers/      interface InsuranceProvider, um adapter por seguradora, circuit breaker
-tests/            unit + integração com Postgres e RabbitMQ reais
+  contracts/      schemas Zod e tipos usados no front e no back
+  database/       schema Prisma, migrations, seed, outbox
+  providers/      interface InsuranceProvider, adapters, circuit breaker
+  billing/        parcelas, cliente do gateway, assinatura de webhook, liquidação
+  observability/  logger, métricas Prometheus, Sentry
+infra/terraform/  AWS
+tests/            unitários e integração (Postgres e RabbitMQ reais)
+e2e/              Playwright
 ```
 
 ## Rodando
 
-Requer Bun e Docker.
+Requer Bun ≥ 1.4 e Docker.
 
 ```bash
 cp .env.example .env
 bun install
-bun run infra:up          # Postgres :5434, RabbitMQ :5672 (painel em :15672, guest/guest)
+bun run infra:up          # Postgres :5434 e RabbitMQ :5672 (painel em :15672, guest/guest)
 bun run db:migrate
-bun run db:seed           # ana@cotaseg.dev / bruno@cotaseg.dev / admin@cotaseg.dev — senha123
+bun run db:seed           # ana@cotaseg.dev, bruno@cotaseg.dev (corretores), admin@cotaseg.dev — senha123
 
-# um terminal para cada
-bun run dev:sim
+bun run dev:sim           # um terminal para cada
 bun run dev:api           # http://localhost:4000/docs
 bun run dev:worker
 bun run dev:web           # http://localhost:3100
 ```
 
-Para ver a resiliência funcionando, derrube uma seguradora no simulador e faça uma cotação:
+Ou tudo em contêineres: `docker compose --profile app up -d --build` (o front sobe na porta `WEB_PORT`, padrão 3100).
+
+Para ver a resiliência, derrube algo no simulador e use a tela:
 
 ```bash
-curl -XPOST localhost:4100/__chaos -H 'content-type: application/json' \
-  -d '{"provider":"cobalto","down":true}'          # ou {"failRate":0.5} / {"extraLatencyMs":5000}
+curl -XPOST localhost:4100/__chaos -H 'content-type: application/json' -d '{"provider":"cobalto","down":true}'
+curl -XPOST localhost:4100/__chaos -H 'content-type: application/json' -d '{"provider":"atlas","slowAfterIssueMs":5000}'
+curl -XPOST localhost:4100/__chaos/gateway -H 'content-type: application/json' -d '{"dropWebhooks":true}'
 ```
-
-## Decisões
-
-**Seguradoras fictícias, contratos diferentes de propósito.** Atlas fala JSON em inglês com prêmio em
-reais (`number`); Boreal fala português, manda centavos como `string` e recusa carro de aplicativo;
-Cobalto responde `status=OK;premium=1234.56;n=6` em texto puro via GET. Cada adapter
-(`packages/providers`) converte tudo para centavos inteiros e classifica o erro como **transitório**
-(rede, timeout, 5xx, 429 → retry) ou **definitivo** (4xx, resposta fora do contrato → FAILED na hora).
-Seguradora nova = uma classe que implementa `InsuranceProvider` + uma linha no registro + uma no seed.
-
-**Transactional outbox em vez de publicar direto da API.** Gravar a cotação no banco e publicar no
-RabbitMQ são duas escritas; se a segunda falha, a cotação fica pendurada para sempre. A API grava
-a cotação, um resultado `PENDING` por seguradora ativa e um evento de outbox por resultado **na mesma
-transação**. O relay publica com `FOR UPDATE SKIP LOCKED` (vários relays não publicam a mesma linha) e
-só marca `published_at` depois do confirm do broker.
-
-**Backoff com uma fila por degrau.** `provider.retry.1000ms`, `…4000ms`, `…16000ms`, cada uma com
-`x-message-ttl` e dead-letter de volta para `provider.jobs`. TTL por mensagem numa fila única teria
-bloqueio de cabeça de fila: uma mensagem de 16 s seguraria as de 1 s atrás dela.
-
-**Idempotência em três pontos.**
-- *HTTP:* `Idempotency-Key` obrigatória, única por corretor. Mesma chave + mesmo corpo devolve a
-  cotação original (200); corpo diferente → 409. Requisições simultâneas com a mesma chave perdem no
-  índice único e devolvem a vencedora — testado com 5 em paralelo.
-- *Consumidor:* resultado já terminal, ou mensagem de tentativa anterior à registrada, é descartada.
-- *Finalização:* `UPDATE … WHERE status IN (PENDING, RETRYING)`; se outra entrega já finalizou, conta 0
-  e nada mais acontece.
-
-**Fechar a cotação sem corrida.** A cotação vira `COMPLETED` quando o último resultado termina. Duas
-seguradoras terminando juntas em `READ COMMITTED` podiam cada uma ver a outra pendente e ninguém
-fechar; a finalização trava a linha da cotação (`FOR UPDATE`) antes, serializando só as seguradoras
-da mesma cotação.
-
-**Circuit breaker por seguradora, em memória do worker.** Abre após N falhas transitórias seguidas,
-recusa chamadas pelo cooldown, depois libera uma chamada de teste. Com circuito aberto o resultado
-vira `UNAVAILABLE` na hora, sem gastar retries. Com vários workers cada um tem o seu circuito — isso
-atrasa a abertura, não tira a proteção; compartilhar via Redis seria o próximo passo se importasse.
-
-**Concorrência controlada pelo `prefetch`** do canal (`WORKER_CONCURRENCY`, padrão 10): é o teto de
-chamadas simultâneas que um worker faz às seguradoras.
-
-**Autorização por recurso.** Corretor só lê as próprias cotações; a de outro corretor responde **404**,
-não 403, para não confirmar que existe. Admin lê tudo e liga/desliga seguradoras, mas não cota.
-
-**Login.** Senha com Argon2id (`Bun.password`), JWT HS256 de 15 min, limite de 5 tentativas por e-mail
-em 15 min, e verificação de um hash qualquer quando o e-mail não existe para o tempo de resposta não
-revelar quem tem conta. Login, criação de cotação e mudança em seguradora vão para `audit_logs`.
 
 ## Testes
 
 ```bash
-bun run infra:up
-DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_test bun run db:deploy
-bun test
+DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_test bun run db:deploy   # uma vez
+bun test                  # 104 testes: unitários + integração contra Postgres, RabbitMQ e o simulador por HTTP
+bun run test:e2e          # 12 cenários Playwright com a pilha inteira, desktop e 390px
 ```
 
-35 testes, rodando contra Postgres e RabbitMQ reais e o simulador por HTTP — nada de mock de fila
-ou de banco. Os de pipeline sobem API, relay, worker e seguradoras e verificam:
+Nada de mock de banco ou de fila. Os testes de ponta a ponta sobem API, relay, worker, RabbitMQ e o simulador, e
+verificam entre outras coisas:
 
-- as três cotam e a cotação conclui; outbox fica todo publicado;
-- seguradora fora do ar: as outras cotam, ela esgota 4 tentativas, vira `FAILED` e cai na DLQ;
-- falha que se recupera no meio dos retries termina `QUOTED`;
-- seguradora lenta estoura o timeout sem segurar as outras;
-- após o circuito abrir, a cotação seguinte marca `UNAVAILABLE` sem chamar a seguradora;
-- mensagem reentregue não processa de novo;
-- recusa (`DECLINED`) não gera retry.
+- uma seguradora fora do ar não impede as outras, esgota os retries e cai na DLQ;
+- seguradora lenta estoura o timeout sem segurar as outras; circuito aberto nem chama;
+- **a seguradora emite, mas a resposta estoura o timeout: o retry recebe a mesma apólice** (o simulador
+  confere que houve duas chamadas e uma emissão só);
+- emissão sem confirmação fica `PROCESSING` com o erro à vista, e o admin reprocessa;
+- webhook duplicado: um evento, um pagamento, uma linha de auditoria; webhook perdido: a conciliação liquida;
+- assinatura errada ou replay antigo no webhook → 401 e nada gravado;
+- refresh token reapresentado depois de rotacionado derruba a família inteira de sessões;
+- cinco requisições simultâneas com a mesma `Idempotency-Key` criam uma cotação só;
+- corretor não vê cliente, cotação, apólice nem parcela de outro (404, não 403);
+- números do painel conferidos contra uma carteira gravada à mão.
 
-Os de API cobrem 401/403/404/409/422/429, idempotência (inclusive concorrente) e isolamento entre
-corretores.
+## Decisões
 
-## Fora do escopo desta versão
+**Outbox transacional.** Gravar no banco e publicar no RabbitMQ são duas escritas; se a segunda falha, a
+cotação fica pendurada. Todo job nasce na mesma transação do estado que o originou, e um relay publica com
+`FOR UPDATE SKIP LOCKED`, marcando a linha só depois do confirm do broker.
 
-Contratação e cancelamento de apólice, pagamentos com webhook, refresh token, dashboard de
-indicadores, testes E2E com Playwright, OpenTelemetry e deploy na AWS. A interface
-`InsuranceProvider` só tem `getQuote` por enquanto; `createPolicy`/`cancelPolicy` entram junto com a
-fatia de apólices.
+**Idempotência em cada borda.** HTTP: `Idempotency-Key` por usuário (mesmo corpo devolve o original, corpo
+diferente → 409). Seguradora: a emissão leva o id da apólice como chave. Gateway: a cobrança leva
+`parcela:tentativa`. Consumidor: `UPDATE ... WHERE status IN (...)`, então a reentrega não muda nada.
+
+**Falha sem confirmação não vira recusa.** Se a seguradora não respondeu, não dá para dizer que não emitiu.
+A apólice fica `PROCESSING` com `lastError`, aparece na tela de operação, e o reprocesso é seguro pela chave.
+
+**Fechar a cotação sem corrida.** O último resultado fecha a cotação; a finalização trava a linha da cotação
+(`FOR UPDATE`) para duas seguradoras terminando juntas não verem uma à outra pendente.
+
+**Webhook: assinatura sobre o corpo cru**, tolerância de 5 minutos contra replay, registro do evento pela
+chave do gateway e liquidação na mesma transação. Webhook e conciliação usam a mesma função de liquidação.
+
+**Sessão.** Argon2id; access token JWT de 15 min só em memória no front; refresh em cookie `HttpOnly`,
+`SameSite=Lax`, restrito a `/auth`, rotacionado a cada uso, com detecção de reuso. Recuperação de senha
+guarda só o hash do token, vale 30 min e derruba as sessões. Limite de 5 tentativas de login por e-mail.
+
+**Autorização por recurso.** Cada consulta passa pelo recorte do perfil (admin tudo, corretor a carteira,
+segurado o que é dele). Fora do recorte a resposta é 404, para não confirmar que o recurso existe.
+
+**Dinheiro em centavos inteiros**, do adapter ao banco. Parcelas somam exatamente o prêmio (resto na
+primeira); vencimento respeita fim de mês. Taxa sem base aparece como "—", não como 0%.
+
+**Observabilidade.** `x-request-id` em toda resposta vira `traceId` no payload dos jobs, então o log do worker
+se liga ao da requisição. Métricas Prometheus por rota (padrão, nunca a URL com id), por seguradora e por
+tipo de job; backlog do outbox e estado dos circuitos como gauges. Logs com redação de token, senha e CPF.
+
+## Deploy na AWS
+
+`infra/terraform` descreve VPC em duas AZs, ALB com TLS, ECS Fargate (api, worker, web, sim) com Service
+Connect, RDS Postgres, Amazon MQ, S3, SES com DKIM, Secrets Manager e papéis IAM mínimos. O workflow
+`Deploy` (manual, atrás do ambiente `production`) usa OIDC, publica as imagens com a tag do commit, roda a
+migração como tarefa avulsa e só atualiza os serviços se ela sair com código 0.
+
+## Limites conhecidos
+
+- Seguradoras e gateway são simulados. O adapter S3 (`S3Storage`) e o envio por SES (`SesMailer`) não são
+  exercitados nos testes; em dev e nos testes rodam os equivalentes locais com o mesmo contrato.
+- Circuit breaker e limite de login vivem na memória de cada processo; com várias réplicas, iriam para o Redis.
+- A infraestrutura foi validada com `terraform validate`, nunca aplicada.
+- Não houve teste de carga; nenhum número de vazão é afirmado aqui.
