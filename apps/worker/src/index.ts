@@ -1,11 +1,11 @@
 import amqp from "amqplib";
 import pino from "pino";
-import type { ProviderJob } from "@cotaseg/contracts";
 import type { PrismaClient } from "@cotaseg/database";
 import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
+import { quoteHandler } from "./handlers/quote";
 import { relayBatch } from "./outbox-relay";
-import { processJob } from "./process-job";
-import { JOB_QUEUE, assertTopology } from "./topology";
+import { consume, type JobHandler } from "./runner";
+import { assertTopology } from "./topology";
 
 export interface WorkerOptions {
   db: PrismaClient;
@@ -13,7 +13,7 @@ export interface WorkerOptions {
   providers: Map<string, InsuranceProvider>;
   retryDelaysMs?: number[];
   timeoutMs?: number;
-  /** Mensagens em voo por processo — o controle de concorrência contra as seguradoras. */
+  /** Mensagens em voo por fila e processo — o teto de chamadas simultâneas às seguradoras. */
   concurrency?: number;
   relayIntervalMs?: number;
   breaker?: () => CircuitBreaker;
@@ -25,49 +25,34 @@ export async function startWorker(o: WorkerOptions) {
   const retryDelaysMs = o.retryDelaysMs ?? [1_000, 4_000, 16_000];
   const conn = await amqp.connect(o.amqpUrl);
   const relayCh = await conn.createConfirmChannel();
-  const jobCh = await conn.createConfirmChannel();
-  await assertTopology(jobCh, retryDelaysMs);
-  await jobCh.prefetch(o.concurrency ?? 10);
+  const setupCh = await conn.createConfirmChannel();
+  await assertTopology(setupCh, retryDelaysMs);
 
   const breakers = new Map<string, CircuitBreaker>();
-  if (o.breaker) for (const code of o.providers.keys()) breakers.set(code, o.breaker());
+  const handlers: JobHandler<any>[] = [
+    quoteHandler({
+      db: o.db,
+      providers: o.providers,
+      breakers,
+      defaultTimeoutMs: o.timeoutMs ?? 3_000,
+      newBreaker: o.breaker ?? (() => new CircuitBreaker()),
+    }),
+  ];
 
-  const deps = {
-    db: o.db,
-    ch: jobCh,
-    providers: o.providers,
-    breakers,
-    retryDelaysMs,
-    timeoutMs: o.timeoutMs ?? 3_000,
-    log,
-  };
-
-  const { consumerTag } = await jobCh.consume(JOB_QUEUE, async (msg) => {
-    if (!msg) return;
-    let job: ProviderJob;
-    try {
-      job = JSON.parse(msg.content.toString());
-    } catch {
-      log.error("mensagem ilegível rejeitada");
-      return jobCh.nack(msg, false, false);
-    }
-    try {
-      await processJob(job, deps);
-      jobCh.ack(msg);
-    } catch (err) {
-      // Erro nosso (banco fora, etc.): devolve para a fila em vez de perder a mensagem.
-      log.error({ err, job }, "falha ao processar, devolvendo à fila");
-      setTimeout(() => jobCh.nack(msg, false, true), 1_000);
-    }
-  });
+  // Um canal por fila: o prefetch é por canal, então cada tipo de job tem o seu teto.
+  const consumers: { ch: amqp.ConfirmChannel; tag: string }[] = [];
+  for (const h of handlers) {
+    const ch = await conn.createConfirmChannel();
+    await ch.prefetch(o.concurrency ?? 10);
+    consumers.push({ ch, tag: await consume(ch, h, retryDelaysMs, log) });
+  }
 
   let stopped = false;
   const relayLoop = (async () => {
     while (!stopped) {
       try {
         const n = await relayBatch(o.db, relayCh);
-        if (n > 0) log.debug({ n }, "outbox publicado");
-        else await Bun.sleep(o.relayIntervalMs ?? 200);
+        if (n === 0) await Bun.sleep(o.relayIntervalMs ?? 200);
       } catch (err) {
         log.error({ err }, "relay do outbox falhou");
         await Bun.sleep(1_000);
@@ -80,7 +65,7 @@ export async function startWorker(o: WorkerOptions) {
     breakers,
     async stop() {
       stopped = true;
-      await jobCh.cancel(consumerTag);
+      for (const c of consumers) await c.ch.cancel(c.tag);
       await relayLoop;
       await conn.close();
     },

@@ -3,7 +3,9 @@ import amqp from "amqplib";
 import { buildProviders, CircuitBreaker } from "@cotaseg/providers";
 import { createApp } from "../../apps/api/src/app";
 import { startWorker } from "../../apps/worker/src/index";
-import { DLQ, JOB_QUEUE, retryQueue } from "../../apps/worker/src/topology";
+import { KINDS, queues } from "../../apps/worker/src/topology";
+
+const Q = queues("quote");
 import { AMQP_URL, db, quotePayload, resetDb, startSim, waitFor } from "../helpers";
 
 /**
@@ -18,7 +20,7 @@ let conn: amqp.ChannelModel;
 let ch: amqp.Channel;
 
 async function purge() {
-  for (const q of [JOB_QUEUE, DLQ, ...RETRY_DELAYS.map(retryQueue)]) await ch.purgeQueue(q);
+  for (const k of KINDS) for (const q of [queues(k).main, queues(k).dlq, ...RETRY_DELAYS.map(queues(k).retry)]) await ch.purgeQueue(q);
 }
 
 async function startFreshWorker() {
@@ -104,7 +106,7 @@ test("seguradora fora do ar não impede as outras; esgota retries e vai para a D
   expect(r.cobalto!.error).toBe("HTTP 503");
 
   const dlq = await waitFor(async () => {
-    const { messageCount } = await ch.checkQueue(DLQ);
+    const { messageCount } = await ch.checkQueue(Q.dlq);
     return messageCount === 1 ? messageCount : null;
   });
   expect(dlq).toBe(1);
@@ -152,7 +154,7 @@ test("mensagem entregue em dobro não processa duas vezes", async () => {
   const eventsBefore = await db.quoteEvent.count({ where: { quoteId: id } });
 
   // Simula redelivery do broker: a mesma mensagem da 1ª tentativa chega de novo.
-  ch.sendToQueue(JOB_QUEUE, Buffer.from(JSON.stringify({ resultId: atlas.id, quoteId: id, providerCode: "atlas", attempt: 1 })));
+  ch.sendToQueue(Q.main, Buffer.from(JSON.stringify({ resultId: atlas.id, quoteId: id, providerCode: "atlas", attempt: 1 })));
   await Bun.sleep(300);
 
   expect(await db.quoteEvent.count({ where: { quoteId: id } })).toBe(eventsBefore);

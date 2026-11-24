@@ -75,7 +75,7 @@ export async function createQuote(db: PrismaClient, brokerId: string, key: strin
       });
       await tx.outboxEvent.createMany({
         data: q.results.map((r) => ({
-          topic: "provider.job",
+          topic: "quote.job",
           payload: { resultId: r.id, quoteId: q.id, providerCode: r.provider.code, attempt: 1 },
         })),
       });
