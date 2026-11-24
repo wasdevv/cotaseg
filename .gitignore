@@ -5,3 +5,5 @@ node_modules
 dist
 storage
 tmp
+test-results
+playwright-report

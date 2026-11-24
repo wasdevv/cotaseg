@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["apps/api/src", "apps/worker/src", "apps/insurers-sim/src", "packages/*/src", "tests"]
+  "include": ["apps/api/src", "apps/worker/src", "apps/insurers-sim/src", "packages/*/src", "tests", "e2e", "playwright.config.ts"]
 }
