@@ -2,7 +2,9 @@ import amqp from "amqplib";
 import pino from "pino";
 import type { PrismaClient } from "@cotaseg/database";
 import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
+import { emailHandler } from "./handlers/email";
 import { quoteHandler } from "./handlers/quote";
+import { mailerFromEnv, type Mailer } from "./mailer";
 import { relayBatch } from "./outbox-relay";
 import { consume, type JobHandler } from "./runner";
 import { assertTopology } from "./topology";
@@ -18,6 +20,7 @@ export interface WorkerOptions {
   relayIntervalMs?: number;
   breaker?: () => CircuitBreaker;
   logLevel?: string;
+  mailer?: Mailer;
 }
 
 export async function startWorker(o: WorkerOptions) {
@@ -37,6 +40,7 @@ export async function startWorker(o: WorkerOptions) {
       defaultTimeoutMs: o.timeoutMs ?? 3_000,
       newBreaker: o.breaker ?? (() => new CircuitBreaker()),
     }),
+    emailHandler(o.db, o.mailer ?? mailerFromEnv(log)),
   ];
 
   // Um canal por fila: o prefetch é por canal, então cada tipo de job tem o seu teto.

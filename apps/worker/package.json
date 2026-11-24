@@ -8,6 +8,7 @@
     "@cotaseg/contracts": "workspace:*",
     "@cotaseg/database": "workspace:*",
     "@cotaseg/providers": "workspace:*",
+    "@aws-sdk/client-sesv2": "^3.700.0",
     "amqplib": "^0.10.4",
     "pino": "^9.0.0"
   },

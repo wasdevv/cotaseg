@@ -10,6 +10,13 @@ datasource db {
 enum Role {
   ADMIN
   BROKER
+  CUSTOMER
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
 }
 
 enum QuoteStatus {
@@ -32,10 +39,14 @@ model User {
   email        String     @unique
   passwordHash String     @map("password_hash")
   role         Role
+  active       Boolean    @default(true)
   createdAt    DateTime   @default(now()) @map("created_at")
-  customers    Customer[]
+  customers    Customer[] @relation("BrokerCustomers")
+  accounts     Customer[] @relation("CustomerAccount")
   quotes       Quote[]
   auditLogs    AuditLog[]
+  sessions     Session[]
+  resetTokens  PasswordResetToken[]
 
   @@map("users")
 }
@@ -47,12 +58,20 @@ model Customer {
   cpf       String   @db.Char(11)
   birthDate DateTime @map("birth_date") @db.Date
   cep       String   @db.Char(8)
-  createdAt DateTime @default(now()) @map("created_at")
-  broker    User     @relation(fields: [brokerId], references: [id])
+  email     String?
+  phone     String?
+  /// Conta de acesso do próprio segurado (perfil CUSTOMER), criada pelo convite do corretor.
+  userId    String?   @map("user_id") @db.Uuid
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at")
+  broker    User      @relation("BrokerCustomers", fields: [brokerId], references: [id])
+  account   User?     @relation("CustomerAccount", fields: [userId], references: [id])
   quotes    Quote[]
 
   // O mesmo CPF pode ser cliente de dois corretores; cada um vê só o seu cadastro.
   @@unique([brokerId, cpf])
+  @@index([userId])
   @@map("customers")
 }
 
@@ -141,4 +160,50 @@ model AuditLog {
 
   @@index([resource, resourceId])
   @@map("audit_logs")
+}
+
+/// Um refresh token por linha. Rotacionar marca rotated_at e cria a próxima linha da mesma família;
+/// apresentar um token já rotacionado é sinal de roubo e revoga a família inteira.
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  familyId   String    @map("family_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.Char(64)
+  expiresAt  DateTime  @map("expires_at")
+  rotatedAt  DateTime? @map("rotated_at")
+  revokedAt  DateTime? @map("revoked_at")
+  userAgent  String?   @map("user_agent")
+  ip         String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+model Email {
+  id                String      @id @default(uuid()) @db.Uuid
+  to                String
+  subject           String
+  text              String
+  status            EmailStatus @default(PENDING)
+  providerMessageId String?     @map("provider_message_id")
+  error             String?
+  sentAt            DateTime?   @map("sent_at")
+  createdAt         DateTime    @default(now()) @map("created_at")
+
+  @@map("emails")
 }

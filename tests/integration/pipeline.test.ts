@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import amqp from "amqplib";
 import { buildProviders, CircuitBreaker } from "@cotaseg/providers";
-import { createApp } from "../../apps/api/src/app";
 import { startWorker } from "../../apps/worker/src/index";
 import { KINDS, queues } from "../../apps/worker/src/topology";
 
 const Q = queues("quote");
-import { AMQP_URL, db, quotePayload, resetDb, startSim, waitFor } from "../helpers";
+import { AMQP_URL, client, db, makeApp, quotePayload, resetDb, startSim, waitFor } from "../helpers";
+import { MemoryMailer } from "../../apps/worker/src/mailer";
 
 /**
  * Ponta a ponta com peças reais: API → Postgres (outbox) → relay → RabbitMQ → worker →
@@ -14,7 +14,9 @@ import { AMQP_URL, db, quotePayload, resetDb, startSim, waitFor } from "../helpe
  */
 const RETRY_DELAYS = [50, 100, 200];
 const sim = startSim();
-const app = createApp({ db, jwtSecret: "test-secret" });
+const app = makeApp();
+const api = client(app);
+export const mailer = new MemoryMailer();
 let worker: Awaited<ReturnType<typeof startWorker>>;
 let conn: amqp.ChannelModel;
 let ch: amqp.Channel;
@@ -33,25 +35,13 @@ async function startFreshWorker() {
     relayIntervalMs: 20,
     breaker: () => new CircuitBreaker(4, 60_000),
     logLevel: "silent",
+    mailer,
   });
 }
 
 async function createQuote(body = quotePayload()) {
-  const login = await app.handle(
-    new Request("http://localhost/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "ana@t.dev", password: "senha123" }),
-    }),
-  );
-  const { token } = (await login.json()) as { token: string };
-  const res = await app.handle(
-    new Request("http://localhost/quotes", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() },
-      body: JSON.stringify(body),
-    }),
-  );
+  const token = await api.token("ana@t.dev");
+  const res = await api.req("POST", "/quotes", { token, key: crypto.randomUUID(), body });
   return ((await res.json()) as { id: string }).id;
 }
 
@@ -169,4 +159,14 @@ describe("recusa", () => {
     expect(r.boreal!.attempts).toBe(1);
     expect(r.boreal!.error).toContain("aplicativo");
   });
+});
+
+test("e-mail enfileirado no outbox é enviado pelo worker e marcado SENT", async () => {
+  await api.req("POST", "/auth/password/forgot", { body: { email: "ana@t.dev" } });
+  const email = await waitFor(async () => {
+    const e = await db.email.findFirst();
+    return e?.status === "SENT" ? e : null;
+  });
+  expect(email.providerMessageId).toStartWith("dev-");
+  expect(mailer.sent.at(-1)!.to).toBe("ana@t.dev");
 });
