@@ -1,4 +1,5 @@
 import type { ConfirmChannel } from "amqplib";
+import { captureError } from "@cotaseg/observability";
 import type { Logger } from "pino";
 import { queues, type JobKind } from "./topology";
 
@@ -30,7 +31,16 @@ export interface JobHandler<T> {
  * Erro inesperado (banco fora, bug) segue o mesmo caminho do transitório: backoff e, no fim,
  * DLQ — mensagem venenosa não fica girando para sempre.
  */
-export async function consume<T>(ch: ConfirmChannel, h: JobHandler<T>, retryDelaysMs: number[], baseLog: Logger, inflight: Set<Promise<unknown>>) {
+export type JobOutcome = "ok" | "retry" | "dead" | "requeued";
+
+export async function consume<T>(
+  ch: ConfirmChannel,
+  h: JobHandler<T>,
+  retryDelaysMs: number[],
+  baseLog: Logger,
+  inflight: Set<Promise<unknown>>,
+  observe: (kind: string, outcome: JobOutcome, seconds: number) => void = () => {},
+) {
   const q = queues(h.kind);
   const { consumerTag } = await ch.consume(q.main, (msg) => {
     if (!msg) return;
@@ -49,29 +59,38 @@ export async function consume<T>(ch: ConfirmChannel, h: JobHandler<T>, retryDela
       return ch.nack(msg, false, false);
     }
     const log = baseLog.child({ kind: h.kind, attempt: job.attempt, traceId: job.traceId });
+    const started = performance.now();
+    const done = (outcome: JobOutcome) => observe(h.kind, outcome, (performance.now() - started) / 1000);
 
     try {
       await h.handle(job, log);
+      done("ok");
       return ch.ack(msg);
     } catch (raw) {
       const err = raw instanceof Transient ? raw : new Transient(`erro interno: ${(raw as Error).message}`);
-      if (!(raw instanceof Transient)) log.error({ err: raw }, "erro inesperado no handler");
+      if (!(raw instanceof Transient)) {
+        log.error({ err: raw }, "erro inesperado no handler");
+        captureError(raw, { kind: h.kind, traceId: job.traceId });
+      }
       try {
         const delay = retryDelaysMs[job.attempt - 1];
         if (delay !== undefined) {
           log.warn({ err: err.message, delay }, "falha transitória, reagendando");
           await h.onRetry?.(job, err, log);
           ch.sendToQueue(q.retry(delay), Buffer.from(JSON.stringify({ ...job, attempt: job.attempt + 1 })), { persistent: true });
+          done("retry");
         } else {
           log.error({ err: err.message }, "tentativas esgotadas, indo para a DLQ");
           await h.onDead?.(job, err, log);
           ch.sendToQueue(q.dlq, Buffer.from(JSON.stringify({ ...job, error: err.message })), { persistent: true });
+          done("dead");
         }
         await ch.waitForConfirms();
         ch.ack(msg);
       } catch (fatal) {
         // Nem o retry deu para registrar (broker/banco fora): devolve e tenta mais tarde.
         log.error({ err: fatal }, "falha ao reagendar, devolvendo à fila");
+        done("requeued");
         await Bun.sleep(1_000);
         try {
           ch.nack(msg, false, true);

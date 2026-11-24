@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient, Role } from "@cotaseg/database";
 import { tokens, type AuthUser, type Tokens } from "./auth";
 import type { Config } from "./config";
 import { problem } from "./http";
+import { requestInfo } from "./telemetry";
 
 export interface Deps {
   db: PrismaClient;
@@ -30,4 +31,5 @@ export const customerScope = (u: AuthUser): Prisma.CustomerWhereInput =>
 export const quoteScope = (u: AuthUser): Prisma.QuoteWhereInput =>
   u.role === "ADMIN" ? {} : u.role === "BROKER" ? { brokerId: u.id } : { customer: { userId: u.id } };
 
-export const traceIdOf = (request: Request) => request.headers.get("x-request-id") ?? undefined;
+/** O request id vira traceId no payload do job: o log do worker se liga ao da requisição que o criou. */
+export const traceIdOf = (request: Request) => requestInfo(request)?.id;

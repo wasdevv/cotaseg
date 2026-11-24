@@ -15,6 +15,9 @@ const byCode = (q: Awaited<ReturnType<typeof completed>>) => Object.fromEntries(
 
 test("caminho feliz: as três seguradoras cotam e a cotação conclui", async () => {
   const q = await completed(await createQuote());
+  const metrics = stack.worker!.registry.render();
+  expect(metrics).toContain('provider_calls_total{provider="atlas",outcome="quoted"} 1');
+  expect(metrics).toContain('jobs_total{kind="quote",outcome="ok"} 3');
   const r = byCode(q);
   for (const code of ["atlas", "boreal", "cobalto"]) {
     expect(r[code]!.status).toBe("QUOTED");

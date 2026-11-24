@@ -23,6 +23,7 @@
     "@cotaseg/billing": "workspace:*",
     "@cotaseg/contracts": "workspace:*",
     "@cotaseg/database": "workspace:*",
+    "@cotaseg/observability": "workspace:*",
     "@cotaseg/providers": "workspace:*",
     "@types/amqplib": "^0.10.5",
     "@types/bun": "^1.2.0",

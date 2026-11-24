@@ -1,6 +1,6 @@
 import amqp from "amqplib";
-import pino from "pino";
 import type { PrismaClient } from "@cotaseg/database";
+import { createLogger, Registry } from "@cotaseg/observability";
 import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
 import { GatewayClient } from "@cotaseg/billing";
 import { emailHandler } from "./handlers/email";
@@ -30,10 +30,19 @@ export interface WorkerOptions {
   billingIntervalMs?: number;
   /** Depois de quanto tempo sem webhook a cobrança é consultada direto no gateway. */
   reconcileAfterMs?: number;
+  /** Porta do GET /metrics do worker; omitida = sem servidor de métricas. */
+  metricsPort?: number;
 }
 
 export async function startWorker(o: WorkerOptions) {
-  const log = pino({ level: o.logLevel ?? process.env.LOG_LEVEL ?? "info", base: { svc: "worker" } });
+  const log = createLogger("worker", o.logLevel);
+  const registry = new Registry();
+  const jobs = registry.counter("jobs_total", "Jobs processados por tipo e desfecho");
+  const jobSeconds = registry.histogram("job_duration_seconds", "Duração dos jobs");
+  const providerCalls = registry.counter("provider_calls_total", "Chamadas às seguradoras por desfecho");
+  const providerSeconds = registry.histogram("provider_call_duration_seconds", "Latência das seguradoras");
+  const circuit = registry.gauge("circuit_state", "Circuito por seguradora: 0 fechado, 1 meio-aberto, 2 aberto");
+  const outboxBacklog = registry.gauge("outbox_backlog", "Eventos do outbox ainda não publicados");
   const retryDelaysMs = o.retryDelaysMs ?? [1_000, 4_000, 16_000];
   const conn = await amqp.connect(o.amqpUrl);
   const relayCh = await conn.createConfirmChannel();
@@ -49,6 +58,10 @@ export async function startWorker(o: WorkerOptions) {
       breakers,
       defaultTimeoutMs: o.timeoutMs ?? 3_000,
       newBreaker: o.breaker ?? (() => new CircuitBreaker()),
+      observe: (provider, outcome, ms) => {
+        providerCalls.inc({ provider, outcome });
+        if (outcome !== "circuit_open") providerSeconds.observe(ms / 1000, { provider });
+      },
     }),
     policyHandler({
       db: o.db,
@@ -67,7 +80,11 @@ export async function startWorker(o: WorkerOptions) {
   for (const h of handlers) {
     const ch = await conn.createConfirmChannel();
     await ch.prefetch(o.concurrency ?? 10);
-    consumers.push({ ch, tag: await consume(ch, h, retryDelaysMs, log, inflight) });
+    consumers.push({ ch, tag: await consume(ch, h, retryDelaysMs, log, inflight, (kind, outcome, seconds) => {
+        jobs.inc({ kind, outcome });
+        jobSeconds.observe(seconds, { kind });
+      }),
+    });
   }
 
   let stopped = false;
@@ -89,6 +106,8 @@ export async function startWorker(o: WorkerOptions) {
       try {
         await scheduleDueCharges(o.db);
         await reconcile(o.db, gateway, o.reconcileAfterMs ?? 120_000, log);
+        outboxBacklog.set(await o.db.outboxEvent.count({ where: { publishedAt: null } }));
+        for (const [provider, b] of breakers) circuit.set({ CLOSED: 0, HALF_OPEN: 1, OPEN: 2 }[b.current], { provider });
       } catch (err) {
         log.error({ err }, "laço de cobrança falhou");
       }
@@ -96,15 +115,28 @@ export async function startWorker(o: WorkerOptions) {
     }
   })();
 
+  const metricsServer =
+    o.metricsPort === undefined
+      ? null
+      : Bun.serve({
+          port: o.metricsPort,
+          fetch: (req) =>
+            new URL(req.url).pathname === "/metrics"
+              ? new Response(registry.render(), { headers: { "content-type": "text/plain; version=0.0.4" } })
+              : new Response("ok"),
+        });
+
   log.info({ retryDelaysMs, concurrency: o.concurrency ?? 10 }, "worker iniciado");
   return {
     breakers,
+    registry,
     async stop() {
       stopped = true;
       for (const c of consumers) await c.ch.cancel(c.tag);
       await relayLoop;
       await billingLoop;
       await Promise.allSettled([...inflight]);
+      metricsServer?.stop();
       await conn.close();
     },
   };

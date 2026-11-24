@@ -8,6 +8,7 @@
     "@cotaseg/contracts": "workspace:*",
     "@cotaseg/billing": "workspace:*",
     "@cotaseg/database": "workspace:*",
+    "@cotaseg/observability": "workspace:*",
     "@elysiajs/cors": "^1.4.0",
     "@elysiajs/swagger": "^1.3.0",
     "elysia": "^1.4.0",

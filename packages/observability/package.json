@@ -1,0 +1,8 @@
+{
+  "name": "@cotaseg/observability",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": { "@sentry/bun": "^10.0.0", "pino": "^9.0.0" }
+}
