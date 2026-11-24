@@ -1,0 +1,5 @@
+bucket         = "SEU-BUCKET-DE-ESTADO"
+key            = "cotaseg/prod.tfstate"
+region         = "sa-east-1"
+dynamodb_table = "terraform-locks"
+encrypt        = true

@@ -58,7 +58,7 @@ CMD ["bun", "apps/insurers-sim/src/main.ts"]
 
 FROM runtime AS migrate
 WORKDIR /app/packages/database
-CMD ["sh", "-c", "bunx prisma migrate deploy && if [ \"$SEED\" = \"true\" ]; then bun src/seed.ts; fi"]
+CMD ["bun", "src/migrate.ts"]
 
 # ---- front ----
 FROM source AS web-build
