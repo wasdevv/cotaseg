@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": ["apps/api/src", "apps/worker/src", "apps/insurers-sim/src", "packages/*/src", "tests"]
+}

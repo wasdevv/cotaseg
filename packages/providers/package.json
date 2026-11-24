@@ -1,0 +1,8 @@
+{
+  "name": "@cotaseg/providers",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": { "@cotaseg/contracts": "workspace:*" }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@cotaseg/api",
+  "private": true,
+  "type": "module",
+  "main": "src/app.ts",
+  "scripts": { "dev": "bun --watch src/main.ts" },
+  "dependencies": {
+    "@cotaseg/contracts": "workspace:*",
+    "@cotaseg/database": "workspace:*",
+    "@elysiajs/cors": "^1.4.0",
+    "@elysiajs/swagger": "^1.3.0",
+    "elysia": "^1.4.0",
+    "jose": "^6.0.0"
+  }
+}

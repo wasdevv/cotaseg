@@ -1,0 +1,15 @@
+{
+  "name": "@cotaseg/worker",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": { "dev": "bun --watch src/main.ts" },
+  "dependencies": {
+    "@cotaseg/contracts": "workspace:*",
+    "@cotaseg/database": "workspace:*",
+    "@cotaseg/providers": "workspace:*",
+    "amqplib": "^0.10.4",
+    "pino": "^9.0.0"
+  },
+  "devDependencies": { "@types/amqplib": "^0.10.5" }
+}

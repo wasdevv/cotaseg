@@ -1,0 +1,31 @@
+{
+  "name": "cotaseg",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose up -d --wait",
+    "infra:down": "docker compose down",
+    "db:generate": "bun run --cwd packages/database generate",
+    "db:migrate": "bun run --cwd packages/database migrate",
+    "db:deploy": "bun run --cwd packages/database migrate:deploy",
+    "db:seed": "bun run --cwd packages/database seed",
+    "dev:sim": "bun run --cwd apps/insurers-sim dev",
+    "dev:api": "bun run --cwd apps/api dev",
+    "dev:worker": "bun run --cwd apps/worker dev",
+    "dev:web": "bun run --cwd apps/web dev",
+    "typecheck": "tsc -p tsconfig.json && bun run --cwd apps/web typecheck",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@cotaseg/contracts": "workspace:*",
+    "@cotaseg/database": "workspace:*",
+    "@cotaseg/providers": "workspace:*",
+    "@types/amqplib": "^0.10.5",
+    "@types/bun": "^1.2.0",
+    "amqplib": "^0.10.4",
+    "typescript": "^5.9.0"
+  }
+}
