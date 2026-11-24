@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach } from "bun:test";
 import amqp from "amqplib";
+import { GatewayClient } from "@cotaseg/billing";
 import { buildProviders, CircuitBreaker } from "@cotaseg/providers";
 import { MemoryMailer } from "../apps/worker/src/mailer";
 import { startWorker, type WorkerOptions } from "../apps/worker/src/index";
@@ -16,9 +17,13 @@ export const RETRY_DELAYS = [50, 100, 200];
 export function useStack(extra: Partial<WorkerOptions> = {}) {
   const sim = startSim();
   const app = makeApp();
+  // A API escuta numa porta de verdade só para o gateway simulado conseguir entregar webhooks.
+  const server = app.listen(0);
+  const apiUrl = `http://localhost:${server.server!.port}`;
   const api = client(app);
   const mailer = new MemoryMailer();
   const s = {
+    apiUrl,
     sim,
     app,
     api,
@@ -47,6 +52,10 @@ export function useStack(extra: Partial<WorkerOptions> = {}) {
       breaker: () => new CircuitBreaker(4, 60_000),
       logLevel: "silent",
       mailer,
+      gateway: new GatewayClient(sim.url, 2_000),
+      webhookUrl: `${apiUrl}/webhooks/gateway`,
+      billingIntervalMs: 50,
+      reconcileAfterMs: 400,
       ...extra,
     });
     for (const k of KINDS) for (const q of [queues(k).main, queues(k).dlq, ...RETRY_DELAYS.map(queues(k).retry)]) await s.ch!.purgeQueue(q);
@@ -56,6 +65,7 @@ export function useStack(extra: Partial<WorkerOptions> = {}) {
     await s.worker?.stop();
     await s.conn?.close();
     sim.stop();
+    server.stop();
   });
 
   return s;

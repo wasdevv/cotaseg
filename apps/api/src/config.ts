@@ -9,6 +9,7 @@ export interface Config {
   accessTtl: string;
   refreshTtlDays: number;
   resetTtlMinutes: number;
+  gatewayWebhookSecret: string;
 }
 
 export function configFromEnv(env = process.env): Config {
@@ -22,6 +23,7 @@ export function configFromEnv(env = process.env): Config {
     accessTtl: "15m",
     refreshTtlDays: 30,
     resetTtlMinutes: 30,
+    gatewayWebhookSecret: env.GATEWAY_WEBHOOK_SECRET ?? "dev-webhook-secret",
   };
 }
 
@@ -34,5 +36,6 @@ export const testConfig = (over: Partial<Config> = {}): Config => ({
   accessTtl: "15m",
   refreshTtlDays: 30,
   resetTtlMinutes: 30,
+  gatewayWebhookSecret: "test-webhook-secret",
   ...over,
 });

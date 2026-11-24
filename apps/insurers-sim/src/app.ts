@@ -1,3 +1,4 @@
+import { signWebhook, type Charge } from "@cotaseg/billing";
 import { Elysia } from "elysia";
 
 /**
@@ -33,7 +34,47 @@ function basePremium(year: number, coverages: string[], factor: number) {
   return Math.round(reais * 100) / 100;
 }
 
-export function createSim() {
+type GatewayChaos = {
+  /** Toda cobrança é recusada. */
+  decline: boolean;
+  /** O gateway processa, mas o webhook se perde — só a conciliação descobre. */
+  dropWebhooks: boolean;
+  /** Cada webhook chega duas vezes. */
+  duplicateWebhooks: boolean;
+  processDelayMs: number;
+};
+
+export function createSim(opts: { webhookSecret?: string } = {}) {
+  const webhookSecret = opts.webhookSecret ?? process.env.GATEWAY_WEBHOOK_SECRET ?? "dev-webhook-secret";
+  const gwDefault: GatewayChaos = { decline: false, dropWebhooks: false, duplicateWebhooks: false, processDelayMs: 100 };
+  let gw = { ...gwDefault };
+  const charges = new Map<string, Charge & { webhookUrl: string }>();
+  const chargeByKey = new Map<string, string>();
+  const webhookLog: { eventId: string; status: number }[] = [];
+  let chargeSeq = 0;
+
+  async function deliver(c: Charge & { webhookUrl: string }) {
+    const event = {
+      id: `evt_${c.id}_${c.status}`,
+      type: `charge.${c.status}`,
+      data: { chargeId: c.id, reference: c.reference, failureReason: c.failureReason },
+    };
+    const body = JSON.stringify(event);
+    const times = gw.duplicateWebhooks ? 2 : 1;
+    for (let i = 0; i < times; i++) {
+      try {
+        const res = await fetch(c.webhookUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-gateway-signature": signWebhook(webhookSecret, body) },
+          body,
+        });
+        webhookLog.push({ eventId: event.id, status: res.status });
+      } catch {
+        webhookLog.push({ eventId: event.id, status: 0 });
+      }
+    }
+  }
+
   const chaos: Record<string, Chaos> = {};
   const get = (p: string): Chaos => chaos[p] ?? { failRate: 0, extraLatencyMs: 0, down: false, rejectIssue: false, slowAfterIssueMs: 0 };
 
@@ -77,7 +118,45 @@ export function createSim() {
       for (const k of Object.keys(chaos)) delete chaos[k];
       for (const k of Object.keys(issued)) issued[k]!.clear();
       for (const k of Object.keys(issueCalls)) issueCalls[k] = 0;
+      gw = { ...gwDefault };
+      charges.clear();
+      chargeByKey.clear();
+      webhookLog.length = 0;
       return { ok: true };
+    })
+    .post("/__chaos/gateway", ({ body }) => {
+      gw = { ...gw, ...(body as Partial<GatewayChaos>) };
+      return gw;
+    })
+    .get("/__gateway", () => ({ charges: [...charges.values()], webhookLog }))
+
+    // ---- Gateway de pagamento (sandbox) ----
+    .post("/gateway/charges", ({ body, request }) => {
+      const key = request.headers.get("idempotency-key");
+      if (!key) return new Response(JSON.stringify({ error: "Idempotency-Key obrigatória" }), { status: 400 });
+      const existing = chargeByKey.get(key);
+      if (existing) {
+        const { webhookUrl: _w, ...c } = charges.get(existing)!;
+        return c;
+      }
+      const b = body as { reference: string; amountCents: number; webhookUrl: string };
+      const charge = { id: `ch_${++chargeSeq}`, reference: b.reference, amountCents: b.amountCents, status: "pending" as const, webhookUrl: b.webhookUrl };
+      charges.set(charge.id, charge);
+      chargeByKey.set(key, charge.id);
+      setTimeout(() => {
+        const c = charges.get(charge.id)!;
+        if (gw.decline) Object.assign(c, { status: "failed", failureReason: "cartão recusado" });
+        else c.status = "paid";
+        if (!gw.dropWebhooks) void deliver(c);
+      }, gw.processDelayMs);
+      const { webhookUrl: _w, ...out } = charge;
+      return new Response(JSON.stringify(out), { status: 201, headers: { "content-type": "application/json" } });
+    })
+    .get("/gateway/charges/:id", ({ params }) => {
+      const c = charges.get(params.id);
+      if (!c) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      const { webhookUrl: _w, ...out } = c;
+      return out;
     })
     .get("/__state", () => ({
       issueCalls,

@@ -6,6 +6,7 @@
   "scripts": { "dev": "bun --watch src/main.ts" },
   "dependencies": {
     "@cotaseg/contracts": "workspace:*",
+    "@cotaseg/billing": "workspace:*",
     "@cotaseg/database": "workspace:*",
     "@elysiajs/cors": "^1.4.0",
     "@elysiajs/swagger": "^1.3.0",

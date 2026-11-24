@@ -5,6 +5,7 @@
     "": {
       "name": "cotaseg",
       "devDependencies": {
+        "@cotaseg/billing": "workspace:*",
         "@cotaseg/contracts": "workspace:*",
         "@cotaseg/database": "workspace:*",
         "@cotaseg/providers": "workspace:*",
@@ -17,6 +18,7 @@
     "apps/api": {
       "name": "@cotaseg/api",
       "dependencies": {
+        "@cotaseg/billing": "workspace:*",
         "@cotaseg/contracts": "workspace:*",
         "@cotaseg/database": "workspace:*",
         "@elysiajs/cors": "^1.4.0",
@@ -52,6 +54,7 @@
       "name": "@cotaseg/worker",
       "dependencies": {
         "@aws-sdk/client-sesv2": "^3.700.0",
+        "@cotaseg/billing": "workspace:*",
         "@cotaseg/contracts": "workspace:*",
         "@cotaseg/database": "workspace:*",
         "@cotaseg/providers": "workspace:*",
@@ -60,6 +63,12 @@
       },
       "devDependencies": {
         "@types/amqplib": "^0.10.5",
+      },
+    },
+    "packages/billing": {
+      "name": "@cotaseg/billing",
+      "dependencies": {
+        "@cotaseg/database": "workspace:*",
       },
     },
     "packages/contracts": {
@@ -122,6 +131,8 @@
     "@borewit/text-codec": ["@borewit/text-codec@0.2.3", "", {}, "sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw=="],
 
     "@cotaseg/api": ["@cotaseg/api@workspace:apps/api"],
+
+    "@cotaseg/billing": ["@cotaseg/billing@workspace:packages/billing"],
 
     "@cotaseg/contracts": ["@cotaseg/contracts@workspace:packages/contracts"],
 

@@ -50,7 +50,7 @@ export async function resetDb() {
 }
 
 export function startSim() {
-  const server = createSim().listen(0);
+  const server = createSim({ webhookSecret: "test-webhook-secret" }).listen(0);
   const url = `http://localhost:${server.server!.port}`;
   const chaos = (body: Record<string, unknown>) =>
     fetch(`${url}/__chaos`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

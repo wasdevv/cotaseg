@@ -1,0 +1,8 @@
+{
+  "name": "@cotaseg/billing",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": { "@cotaseg/database": "workspace:*" }
+}

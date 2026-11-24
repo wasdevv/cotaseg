@@ -283,10 +283,54 @@ model Policy {
   requestedBy       User              @relation("PolicyRequester", fields: [requestedById], references: [id])
   provider          InsuranceProvider @relation(fields: [providerId], references: [id])
   renewals          Quote[]           @relation("Renewal")
+  payments          Payment[]
 
   @@unique([requestedById, idempotencyKey])
   @@index([brokerId, status])
   @@index([customerId])
   @@index([quoteId])
   @@map("policies")
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+/// Uma linha por parcela. PROCESSING = cobrança enviada ao gateway, aguardando webhook ou conciliação.
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  policyId          String        @map("policy_id") @db.Uuid
+  number            Int
+  amountCents       Int           @map("amount_cents")
+  dueDate           DateTime      @map("due_date") @db.Date
+  status            PaymentStatus @default(PENDING)
+  /// Quantas cobranças já foram abertas; entra na chave de idempotência do gateway.
+  chargeAttempts    Int           @default(0) @map("charge_attempts")
+  gatewayChargeId   String?       @unique @map("gateway_charge_id")
+  chargeRequestedAt DateTime?     @map("charge_requested_at")
+  paidAt            DateTime?     @map("paid_at")
+  failureReason     String?       @map("failure_reason")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  policy            Policy        @relation(fields: [policyId], references: [id])
+
+  @@unique([policyId, number])
+  @@index([status, dueDate])
+  @@map("payments")
+}
+
+/// Webhooks recebidos, pela chave do evento no gateway: o mesmo evento duas vezes vira um registro só.
+model WebhookEvent {
+  id          String    @id
+  type        String
+  payload     Json
+  receivedAt  DateTime  @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+  outcome     String?
+
+  @@map("webhook_events")
 }

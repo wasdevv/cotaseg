@@ -95,7 +95,12 @@ export function policyRoutes(d: Deps) {
       if (!isUuid(params.id)) return problem(404, "apólice não encontrada");
       const p = await d.db.policy.findFirst({
         where: { id: params.id, ...policyScope(user) },
-        include: { ...policyInclude, quote: { select: { request: true, createdAt: true } }, renewals: { select: { id: true, status: true, createdAt: true } } },
+        include: {
+          ...policyInclude,
+          quote: { select: { request: true, createdAt: true } },
+          renewals: { select: { id: true, status: true, createdAt: true } },
+          payments: { orderBy: { number: "asc" } },
+        },
       });
       if (!p) return problem(404, "apólice não encontrada");
       const history = await d.db.auditLog.findMany({ where: { resource: "policy", resourceId: p.id }, orderBy: { id: "asc" } });

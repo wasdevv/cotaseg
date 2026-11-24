@@ -2,7 +2,9 @@ import amqp from "amqplib";
 import pino from "pino";
 import type { PrismaClient } from "@cotaseg/database";
 import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
+import { GatewayClient } from "@cotaseg/billing";
 import { emailHandler } from "./handlers/email";
+import { cancelOpenInstallments, createInstallments, paymentHandler, reconcile, scheduleDueCharges } from "./handlers/payment";
 import { policyHandler } from "./handlers/policy";
 import { quoteHandler } from "./handlers/quote";
 import { mailerFromEnv, type Mailer } from "./mailer";
@@ -22,6 +24,12 @@ export interface WorkerOptions {
   breaker?: () => CircuitBreaker;
   logLevel?: string;
   mailer?: Mailer;
+  gateway?: GatewayClient;
+  /** URL pública do webhook da API, enviada ao gateway em cada cobrança. */
+  webhookUrl?: string;
+  billingIntervalMs?: number;
+  /** Depois de quanto tempo sem webhook a cobrança é consultada direto no gateway. */
+  reconcileAfterMs?: number;
 }
 
 export async function startWorker(o: WorkerOptions) {
@@ -33,6 +41,7 @@ export async function startWorker(o: WorkerOptions) {
   await assertTopology(setupCh, retryDelaysMs);
 
   const breakers = new Map<string, CircuitBreaker>();
+  const gateway = o.gateway ?? new GatewayClient(process.env.GATEWAY_URL ?? "http://localhost:4100");
   const handlers: JobHandler<any>[] = [
     quoteHandler({
       db: o.db,
@@ -41,7 +50,14 @@ export async function startWorker(o: WorkerOptions) {
       defaultTimeoutMs: o.timeoutMs ?? 3_000,
       newBreaker: o.breaker ?? (() => new CircuitBreaker()),
     }),
-    policyHandler({ db: o.db, providers: o.providers, timeoutMs: o.timeoutMs ?? 3_000 }),
+    policyHandler({
+      db: o.db,
+      providers: o.providers,
+      timeoutMs: o.timeoutMs ?? 3_000,
+      onIssued: createInstallments,
+      onCancelled: cancelOpenInstallments,
+    }),
+    paymentHandler(o.db, gateway, o.webhookUrl ?? process.env.GATEWAY_WEBHOOK_URL ?? "http://localhost:4000/webhooks/gateway"),
     emailHandler(o.db, o.mailer ?? mailerFromEnv(log)),
   ];
 
@@ -67,6 +83,19 @@ export async function startWorker(o: WorkerOptions) {
     }
   })();
 
+  // Agendador de cobranças e conciliação: um laço só, em intervalo fixo.
+  const billingLoop = (async () => {
+    while (!stopped) {
+      try {
+        await scheduleDueCharges(o.db);
+        await reconcile(o.db, gateway, o.reconcileAfterMs ?? 120_000, log);
+      } catch (err) {
+        log.error({ err }, "laço de cobrança falhou");
+      }
+      await Bun.sleep(o.billingIntervalMs ?? 5_000);
+    }
+  })();
+
   log.info({ retryDelaysMs, concurrency: o.concurrency ?? 10 }, "worker iniciado");
   return {
     breakers,
@@ -74,6 +103,7 @@ export async function startWorker(o: WorkerOptions) {
       stopped = true;
       for (const c of consumers) await c.ch.cancel(c.tag);
       await relayLoop;
+      await billingLoop;
       await Promise.allSettled([...inflight]);
       await conn.close();
     },
