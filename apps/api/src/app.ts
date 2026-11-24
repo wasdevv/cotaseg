@@ -4,6 +4,7 @@ import { Elysia } from "elysia";
 import { makeDeps, type Deps } from "./context";
 import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
+import { customerRoutes } from "./routes/customers";
 import { quoteRoutes } from "./routes/quotes";
 
 export function createApp(input: Omit<Deps, "jwt">) {
@@ -14,5 +15,6 @@ export function createApp(input: Omit<Deps, "jwt">) {
     .get("/health", () => ({ ok: true }))
     .use(authRoutes(d))
     .use(quoteRoutes(d))
+    .use(customerRoutes(d))
     .use(adminRoutes(d));
 }

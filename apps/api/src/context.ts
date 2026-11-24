@@ -7,6 +7,7 @@ export interface Deps {
   db: PrismaClient;
   config: Config;
   jwt: Tokens;
+  storage: import("./storage").Storage;
 }
 
 export function makeDeps(p: Omit<Deps, "jwt">): Deps {

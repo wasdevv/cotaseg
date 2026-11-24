@@ -1,6 +1,7 @@
 import { createDb } from "@cotaseg/database";
 import { createApp } from "../apps/api/src/app";
 import { testConfig, type Config } from "../apps/api/src/config";
+import { LocalStorage } from "../apps/api/src/storage";
 import { createSim } from "../apps/insurers-sim/src/app";
 
 export const db = createDb();
@@ -70,7 +71,9 @@ export async function waitFor<T>(fn: () => Promise<T | null | undefined | false>
 type App = ReturnType<typeof createApp>;
 
 export function makeApp(over: Partial<Config> = {}, extra: Partial<Parameters<typeof createApp>[0]> = {}): App {
-  return createApp({ db, config: testConfig(over), ...extra } as Parameters<typeof createApp>[0]);
+  const config = testConfig(over);
+  const storage = new LocalStorage(`tmp/test-storage`, "http://localhost", config.jwtSecret);
+  return createApp({ db, config, storage, ...extra } as Parameters<typeof createApp>[0]);
 }
 
 export interface ReqOpts {

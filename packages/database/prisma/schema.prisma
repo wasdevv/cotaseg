@@ -47,6 +47,7 @@ model User {
   auditLogs    AuditLog[]
   sessions     Session[]
   resetTokens  PasswordResetToken[]
+  uploads      CustomerDocument[]
 
   @@map("users")
 }
@@ -68,6 +69,7 @@ model Customer {
   broker    User      @relation("BrokerCustomers", fields: [brokerId], references: [id])
   account   User?     @relation("CustomerAccount", fields: [userId], references: [id])
   quotes    Quote[]
+  documents CustomerDocument[]
 
   // O mesmo CPF pode ser cliente de dois corretores; cada um vê só o seu cadastro.
   @@unique([brokerId, cpf])
@@ -206,4 +208,29 @@ model Email {
   createdAt         DateTime    @default(now()) @map("created_at")
 
   @@map("emails")
+}
+
+enum DocumentKind {
+  CNH
+  CRLV
+  PROOF_OF_ADDRESS
+  OTHER
+}
+
+model CustomerDocument {
+  id           String       @id @default(uuid()) @db.Uuid
+  customerId   String       @map("customer_id") @db.Uuid
+  kind         DocumentKind
+  fileName     String       @map("file_name")
+  contentType  String       @map("content_type")
+  size         Int
+  storageKey   String       @unique @map("storage_key")
+  uploadedById String       @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at")
+  deletedAt    DateTime?    @map("deleted_at")
+  customer     Customer     @relation(fields: [customerId], references: [id])
+  uploadedBy   User         @relation(fields: [uploadedById], references: [id])
+
+  @@index([customerId])
+  @@map("customer_documents")
 }
