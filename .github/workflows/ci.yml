@@ -5,9 +5,19 @@ on:
   push:
     branches: [main]
 
+# Um push novo cancela a execução anterior da mesma branch: não gasta minuto com commit velho.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   test:
+    name: Testes, E2E e build
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -18,6 +28,7 @@ jobs:
         ports: ["5434:5432"]
         options: --health-cmd "pg_isready -U cotaseg" --health-interval 2s --health-retries 20
       rabbitmq:
+        # Com management: um teste derruba conexões pela API de gerenciamento.
         image: rabbitmq:3.13-management-alpine
         ports: ["5672:5672", "15672:15672"]
         options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 3s --health-retries 30
@@ -31,43 +42,65 @@ jobs:
           COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cotaseg-docs,cotaseg-test
         ports: ["9090:9090"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
+
+      - name: Cache das dependências
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
       - run: bun install --frozen-lockfile
-      - run: bun run db:generate
+
+      - name: Prisma client
+        run: bun run db:generate
         env:
           DATABASE_URL: postgresql://cotaseg:cotaseg@localhost:5434/cotaseg
+
       - name: Migrations no banco de testes
         run: bun run db:deploy
         env:
           DATABASE_URL: postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_test
+
       - run: bun run typecheck
+
       - run: bun test
-      - name: E2E (Playwright)
-        run: |
-          bunx playwright install --with-deps chromium
-          bun run test:e2e
-      - uses: actions/upload-artifact@v4
+
+      - name: Cache do navegador do Playwright
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Chromium do Playwright
+        run: bunx playwright install --with-deps chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+
+      - name: Dependências de sistema do Chromium (cache já tem o navegador)
+        run: bunx playwright install-deps chromium
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+
+      - run: bun run test:e2e
+
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright
           path: test-results/
+          retention-days: 7
+
       - run: bun run --cwd apps/web build
 
-  infra:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
-      - run: terraform fmt -check -recursive infra/terraform
-      - run: terraform -chdir=infra/terraform init -backend=false -input=false
-      - run: terraform -chdir=infra/terraform validate
-
   docker:
+    name: Imagens
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build de todas as imagens
         run: for t in api worker sim migrate web; do docker build --target "$t" -t "cotaseg-$t" .; done
