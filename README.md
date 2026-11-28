@@ -99,7 +99,7 @@ curl -XPOST localhost:4100/__chaos/gateway -H 'content-type: application/json' -
 
 ```bash
 DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_test bun run db:deploy   # uma vez
-bun test                  # 104 testes: unitários + integração contra Postgres, RabbitMQ e o simulador por HTTP
+bun test                  # 106 testes: unitários + integração contra Postgres, RabbitMQ e o simulador por HTTP
 bun run test:e2e          # 12 cenários Playwright com a pilha inteira, desktop e 390px
 ```
 
@@ -117,6 +117,28 @@ verificam entre outras coisas:
 - cinco requisições simultâneas com a mesma `Idempotency-Key` criam uma cotação só;
 - corretor não vê cliente, cotação, apólice nem parcela de outro (404, não 403);
 - números do painel conferidos contra uma carteira gravada à mão.
+
+## Carga
+
+`bun run load -- --users 50 --count 2000` cria 2.000 cotações (6.000 chamadas a seguradoras) por 50
+clientes HTTP simultâneos e mede até o pipeline zerar. Medido numa máquina de desenvolvimento (16 núcleos,
+WSL2), tudo local, com as seguradoras simuladas respondendo em 40–700 ms:
+
+| `WORKER_CONCURRENCY` | API: `POST /quotes` | p99 da API | Pipeline drenado em | Vazão do pipeline |
+|---|---|---|---|---|
+| 10 | 476 req/s | 194 ms | 157,8 s | 12,7 cotações/s |
+| 50 | 418 req/s | 164 ms | 32,7 s | 61,1 cotações/s |
+| 100 | 428 req/s | 168 ms | 17,4 s | 114,8 cotações/s |
+
+A API aceita a cotação em ~100 ms independente de quantas estejam na fila: o custo é gravar estado e
+outbox, não falar com a seguradora. O pipeline cresce quase linear com a concorrência porque o gargalo é a
+espera pela seguradora (Lei de Little: ~250 ms médios × 10 em voo ≈ 40 chamadas/s ≈ 13 cotações/s). Depois
+de cada rodada, conferido no banco: 6.000 resultados, nenhuma cotação com resultado faltando ou duplicado,
+nenhuma concluída duas vezes, outbox zerado.
+
+O teste de carga achou dois bugs, corrigidos: o worker morria se o RabbitMQ aceitasse o healthcheck antes
+de aceitar AMQP (agora tenta de novo com espera crescente), e ficava vivo sem consumir nada se a conexão
+caísse depois (agora sai com código 1 para o ECS ou o compose subir outro).
 
 ## Decisões
 
@@ -164,4 +186,4 @@ migração como tarefa avulsa e só atualiza os serviços se ela sair com códig
   exercitados nos testes; em dev e nos testes rodam os equivalentes locais com o mesmo contrato.
 - Circuit breaker e limite de login vivem na memória de cada processo; com várias réplicas, iriam para o Redis.
 - A infraestrutura foi validada com `terraform validate`, nunca aplicada.
-- Não houve teste de carga; nenhum número de vazão é afirmado aqui.
+- Os números de carga são de uma máquina local com seguradoras simuladas; não medem rede real nem RDS.

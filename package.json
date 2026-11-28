@@ -19,7 +19,8 @@
     "typecheck": "tsc -p tsconfig.json && bun run --cwd apps/web typecheck",
     "test": "bun test",
     "test:e2e": "bun run e2e:db && playwright test",
-    "e2e:db": "cd packages/database && export DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_e2e && bunx prisma migrate deploy && bun src/reset-test-db.ts && bun src/seed.ts"
+    "e2e:db": "cd packages/database && export DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_e2e && bunx prisma migrate deploy && bun src/reset-test-db.ts && bun src/seed.ts",
+    "load": "bun scripts/load-test.ts"
   },
   "devDependencies": {
     "@cotaseg/billing": "workspace:*",
