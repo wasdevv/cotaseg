@@ -7,6 +7,7 @@ import { emailHandler } from "./handlers/email";
 import { cancelOpenInstallments, createInstallments, paymentHandler, reconcile, scheduleDueCharges } from "./handlers/payment";
 import { policyHandler } from "./handlers/policy";
 import { quoteHandler } from "./handlers/quote";
+import { connectWithRetry } from "./connect";
 import { mailerFromEnv, type Mailer } from "./mailer";
 import { relayBatch } from "./outbox-relay";
 import { consume, type JobHandler } from "./runner";
@@ -32,6 +33,12 @@ export interface WorkerOptions {
   reconcileAfterMs?: number;
   /** Porta do GET /metrics do worker; omitida = sem servidor de métricas. */
   metricsPort?: number;
+  /**
+   * Chamado se a conexão com o broker cair sem stop(). O padrão é sair com código 1: o
+   * orquestrador (ECS, compose com restart) sobe outro processo, que reconecta do zero.
+   * Ficar vivo sem conexão seria pior — o processo parece saudável e não consome nada.
+   */
+  onConnectionLost?: (err?: Error) => void;
 }
 
 export async function startWorker(o: WorkerOptions) {
@@ -44,7 +51,16 @@ export async function startWorker(o: WorkerOptions) {
   const circuit = registry.gauge("circuit_state", "Circuito por seguradora: 0 fechado, 1 meio-aberto, 2 aberto");
   const outboxBacklog = registry.gauge("outbox_backlog", "Eventos do outbox ainda não publicados");
   const retryDelaysMs = o.retryDelaysMs ?? [1_000, 4_000, 16_000];
-  const conn = await amqp.connect(o.amqpUrl);
+  const conn = await connectWithRetry(o.amqpUrl, log);
+  let stopped = false;
+  const lost = (err?: Error) => {
+    if (stopped) return;
+    stopped = true;
+    log.fatal({ err }, "conexão com o RabbitMQ perdida");
+    (o.onConnectionLost ?? (() => process.exit(1)))(err);
+  };
+  conn.on("error", (err: Error) => log.error({ err }, "erro na conexão com o RabbitMQ"));
+  conn.on("close", (err?: Error) => lost(err));
   const relayCh = await conn.createConfirmChannel();
   const setupCh = await conn.createConfirmChannel();
   await assertTopology(setupCh, retryDelaysMs);
@@ -87,7 +103,6 @@ export async function startWorker(o: WorkerOptions) {
     });
   }
 
-  let stopped = false;
   const relayLoop = (async () => {
     while (!stopped) {
       try {
@@ -131,6 +146,7 @@ export async function startWorker(o: WorkerOptions) {
     breakers,
     registry,
     async stop() {
+      if (stopped) return;
       stopped = true;
       for (const c of consumers) await c.ch.cancel(c.tag);
       await relayLoop;

@@ -18,8 +18,8 @@ jobs:
         ports: ["5434:5432"]
         options: --health-cmd "pg_isready -U cotaseg" --health-interval 2s --health-retries 20
       rabbitmq:
-        image: rabbitmq:3.13-alpine
-        ports: ["5672:5672"]
+        image: rabbitmq:3.13-management-alpine
+        ports: ["5672:5672", "15672:15672"]
         options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 3s --health-retries 30
     steps:
       - uses: actions/checkout@v4
