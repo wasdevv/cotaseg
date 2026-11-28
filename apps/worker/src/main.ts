@@ -1,11 +1,12 @@
 import { createDb } from "@cotaseg/database";
-import { initSentry } from "@cotaseg/observability";
+import { initSentry, initTracing } from "@cotaseg/observability";
 import { buildProviders } from "@cotaseg/providers";
 import { startWorker } from "./index";
 
 const num = (v: string | undefined) => (v ? Number(v) : undefined);
 
 initSentry("worker");
+initTracing("cotaseg-worker");
 const worker = await startWorker({
   db: createDb(),
   amqpUrl: process.env.AMQP_URL!,

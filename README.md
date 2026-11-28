@@ -48,8 +48,9 @@ Cada tipo de job (`quote`, `policy`, `payment`, `email`) tem fila principal, fil
 ## Stack
 
 Bun · TypeScript · ElysiaJS · Prisma · PostgreSQL · RabbitMQ · Next.js 15 · React 19 · Tailwind v4 ·
-Zod (schemas compartilhados entre front e back) · pino · Sentry (opcional) · Playwright · Docker ·
-Terraform (AWS: ECS Fargate, RDS, Amazon MQ, S3, SES, ALB, ACM) · GitHub Actions.
+Redis · Zod (schemas compartilhados entre front e back) · pino · OpenTelemetry · Sentry (opcional) ·
+Playwright · Docker · Terraform (AWS: ECS Fargate, RDS, Amazon MQ, ElastiCache, S3, SES, ALB, ACM) ·
+GitHub Actions.
 
 ```
 apps/
@@ -75,7 +76,7 @@ Requer Bun ≥ 1.4 e Docker.
 ```bash
 cp .env.example .env
 bun install
-bun run infra:up          # Postgres :5434 e RabbitMQ :5672 (painel em :15672, guest/guest)
+bun run infra:up          # Postgres :5434, RabbitMQ :5672 (painel :15672), Redis :6379, S3 :9090, Jaeger :16686
 bun run db:migrate
 bun run db:seed           # ana@cotaseg.dev, bruno@cotaseg.dev (corretores), admin@cotaseg.dev — senha123
 
@@ -99,7 +100,7 @@ curl -XPOST localhost:4100/__chaos/gateway -H 'content-type: application/json' -
 
 ```bash
 DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_test bun run db:deploy   # uma vez
-bun test                  # 106 testes: unitários + integração contra Postgres, RabbitMQ e o simulador por HTTP
+bun test                  # 119 testes: unitários + integração contra Postgres, RabbitMQ e o simulador por HTTP
 bun run test:e2e          # 12 cenários Playwright com a pilha inteira, desktop e 390px
 ```
 
@@ -169,9 +170,17 @@ segurado o que é dele). Fora do recorte a resposta é 404, para não confirmar 
 **Dinheiro em centavos inteiros**, do adapter ao banco. Parcelas somam exatamente o prêmio (resto na
 primeira); vencimento respeita fim de mês. Taxa sem base aparece como "—", não como 0%.
 
-**Observabilidade.** `x-request-id` em toda resposta vira `traceId` no payload dos jobs, então o log do worker
-se liga ao da requisição. Métricas Prometheus por rota (padrão, nunca a URL com id), por seguradora e por
-tipo de job; backlog do outbox e estado dos circuitos como gauges. Logs com redação de token, senha e CPF.
+**Observabilidade.** Um trace OpenTelemetry atravessa front → API → outbox → RabbitMQ → worker → seguradora:
+a API continua o `traceparent` recebido, grava-o no payload do job, e o worker abre o span do job e um span
+por chamada externa (seguradora, gateway, e-mail). Os retries entram no mesmo trace. Instrumentação manual,
+porque o Bun não roda a auto-instrumentação do Node; sem `OTEL_EXPORTER_OTLP_ENDPOINT` os spans são no-op.
+`x-request-id` também vai para o job, ligando os logs. Métricas Prometheus por rota (padrão, nunca a URL com
+id), por seguradora e por tipo de job; backlog do outbox e estado dos circuitos como gauges. Logs com
+redação de token, senha e CPF.
+
+**Estado compartilhado no Redis.** Circuit breaker e limite de login valem para todas as réplicas: falhas
+vistas por workers diferentes somam, e no meio-aberto só uma chamada de teste passa no conjunto (transições
+atômicas em Lua, relógio do próprio Redis). Com o Redis fora, cada processo cai para a versão local e avisa.
 
 ## Deploy na AWS
 
@@ -182,8 +191,8 @@ migração como tarefa avulsa e só atualiza os serviços se ela sair com códig
 
 ## Limites conhecidos
 
-- Seguradoras e gateway são simulados. O adapter S3 (`S3Storage`) e o envio por SES (`SesMailer`) não são
-  exercitados nos testes; em dev e nos testes rodam os equivalentes locais com o mesmo contrato.
-- Circuit breaker e limite de login vivem na memória de cada processo; com várias réplicas, iriam para o Redis.
+- Seguradoras e gateway são simulados. O adapter S3 roda nos testes contra um S3 compatível (s3mock), que não
+  verifica assinatura nem expiração da URL — isso quem garante é o S3. O envio por SES (`SesMailer`) não é
+  exercitado; em dev e nos testes o e-mail vai para o log.
 - A infraestrutura foi validada com `terraform validate`, nunca aplicada.
 - Os números de carga são de uma máquina local com seguradoras simuladas; não medem rede real nem RDS.

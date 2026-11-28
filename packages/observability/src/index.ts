@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/bun";
 import pino from "pino";
 
 export * from "./metrics";
+export * from "./tracing";
 
 export function createLogger(svc: string, level = process.env.LOG_LEVEL ?? "info") {
   return pino({

@@ -1,5 +1,5 @@
 import type { QuoteRequest, QuoteView } from "@cotaseg/contracts";
-import { Prisma, type PrismaClient } from "@cotaseg/database";
+import { Prisma, traceFields, type PrismaClient, type TraceMeta } from "@cotaseg/database";
 
 const include = { customer: true, results: { include: { provider: true }, orderBy: { provider: { name: "asc" } } } } as const;
 type QuoteWithResults = Prisma.QuoteGetPayload<{ include: typeof include }>;
@@ -46,9 +46,9 @@ export async function createQuote(
   brokerId: string,
   key: string,
   data: QuoteRequest,
-  opts: { traceId?: string; renewalOfId?: string } = {},
+  opts: { trace?: TraceMeta; renewalOfId?: string } = {},
 ): Promise<CreateOutcome> {
-  const { traceId, renewalOfId } = opts;
+  const { trace, renewalOfId } = opts;
   const hash = await requestHash(data);
   const existing = async (): Promise<CreateOutcome | null> => {
     const q = await db.quote.findUnique({ where: { brokerId_idempotencyKey: { brokerId, idempotencyKey: key } }, include });
@@ -85,7 +85,7 @@ export async function createQuote(
       await tx.outboxEvent.createMany({
         data: q.results.map((r) => ({
           topic: "quote.job",
-          payload: { resultId: r.id, quoteId: q.id, providerCode: r.provider.code, attempt: 1, ...(traceId ? { traceId } : {}) },
+          payload: { resultId: r.id, quoteId: q.id, providerCode: r.provider.code, attempt: 1, ...traceFields(trace) },
         })),
       });
       await tx.auditLog.create({ data: { userId: brokerId, action: "quote.create", resource: "quote", resourceId: q.id } });

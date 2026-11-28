@@ -28,6 +28,7 @@
     "@cotaseg/database": "workspace:*",
     "@cotaseg/observability": "workspace:*",
     "@cotaseg/providers": "workspace:*",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@playwright/test": "1.64.1",
     "@types/amqplib": "^0.10.5",
     "@types/bun": "^1.2.0",

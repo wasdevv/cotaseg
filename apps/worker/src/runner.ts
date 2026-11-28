@@ -1,5 +1,5 @@
 import type { ConfirmChannel } from "amqplib";
-import { captureError } from "@cotaseg/observability";
+import { captureError, childContext, contextFrom, SpanKind, SpanStatusCode, tracer, type Context } from "@cotaseg/observability";
 import type { Logger } from "pino";
 import { queues, type JobKind } from "./topology";
 
@@ -14,12 +14,15 @@ export class Transient extends Error {
   }
 }
 
-export type Job<T> = T & { attempt: number; traceId?: string };
+export type Job<T> = T & { attempt: number; traceId?: string; traceparent?: string };
 
 export interface JobHandler<T> {
   kind: JobKind;
-  /** Resolve = ack. Lança Transient (ou qualquer erro) = retry com backoff, depois DLQ. */
-  handle(job: Job<T>, log: Logger): Promise<void>;
+  /**
+   * Resolve = ack. Lança Transient (ou qualquer erro) = retry com backoff, depois DLQ.
+   * `ctx` é o contexto do span do job: chamadas externas abrem spans filhos dele.
+   */
+  handle(job: Job<T>, log: Logger, ctx: Context): Promise<void>;
   onRetry?(job: Job<T>, err: Transient, log: Logger): Promise<void>;
   /** Tentativas esgotadas: registrar o estado final antes de a mensagem ir para a DLQ. */
   onDead?(job: Job<T>, err: Transient, log: Logger): Promise<void>;
@@ -60,13 +63,27 @@ export async function consume<T>(
     }
     const log = baseLog.child({ kind: h.kind, attempt: job.attempt, traceId: job.traceId });
     const started = performance.now();
-    const done = (outcome: JobOutcome) => observe(h.kind, outcome, (performance.now() - started) / 1000);
+    // Mesmo trace da requisição que criou o job, em todas as tentativas: o retry aparece
+    // como mais um span do mesmo trace, não como um trace novo e solto.
+    const span = tracer().startSpan(
+      `${h.kind} job`,
+      { kind: SpanKind.CONSUMER, attributes: { "messaging.system": "rabbitmq", "messaging.destination.name": q.main, "cotaseg.attempt": job.attempt } },
+      contextFrom(job.traceparent),
+    );
+    const done = (outcome: JobOutcome) => {
+      observe(h.kind, outcome, (performance.now() - started) / 1000);
+      span.setAttribute("cotaseg.outcome", outcome);
+      if (outcome !== "ok") span.setStatus({ code: SpanStatusCode.ERROR, message: outcome });
+      span.end();
+    };
+    const ctx = childContext(span);
 
     try {
-      await h.handle(job, log);
+      await h.handle(job, log, ctx);
       done("ok");
       return ch.ack(msg);
     } catch (raw) {
+      span.recordException(raw as Error);
       const err = raw instanceof Transient ? raw : new Transient(`erro interno: ${(raw as Error).message}`);
       if (!(raw instanceof Transient)) {
         log.error({ err: raw }, "erro inesperado no handler");

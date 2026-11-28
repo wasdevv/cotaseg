@@ -1,6 +1,7 @@
 import { TERMINAL_RESULT_STATUSES, type ProviderJob, type QuoteRequest } from "@cotaseg/contracts";
 import type { PrismaClient, ResultStatus } from "@cotaseg/database";
 import { ProviderError, type Breaker, type InsuranceProvider } from "@cotaseg/providers";
+import { inSpan, SpanKind } from "@cotaseg/observability";
 import { Transient, type Job, type JobHandler } from "../runner";
 
 type Final = {
@@ -31,7 +32,7 @@ export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
   return {
     kind: "quote",
 
-    async handle(job, log) {
+    async handle(job, log, ctx) {
       const result = await d.db.quoteResult.findUnique({
         where: { id: job.resultId },
         include: { quote: { include: { customer: true } }, provider: true },
@@ -56,9 +57,19 @@ export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
       const c = result.quote.customer;
       const started = performance.now();
       try {
-        const outcome = await adapter.getQuote(
-          { cpf: c.cpf, birthDate: c.birthDate.toISOString().slice(0, 10), cep: c.cep, vehicle: req.vehicle, coverages: req.coverages },
-          AbortSignal.timeout(result.provider.timeoutMs ?? d.defaultTimeoutMs),
+        const outcome = await inSpan(
+          `quote ${job.providerCode}`,
+          ctx,
+          { "cotaseg.provider": job.providerCode, "cotaseg.quote_id": job.quoteId, "cotaseg.attempt": job.attempt },
+          async (span) => {
+            const out = await adapter.getQuote(
+              { cpf: c.cpf, birthDate: c.birthDate.toISOString().slice(0, 10), cep: c.cep, vehicle: req.vehicle, coverages: req.coverages },
+              AbortSignal.timeout(result.provider.timeoutMs ?? d.defaultTimeoutMs),
+            );
+            span.setAttribute("cotaseg.outcome", out.kind);
+            return out;
+          },
+          SpanKind.CLIENT,
         );
         await breaker.onSuccess();
         const latencyMs = Math.round(performance.now() - started);

@@ -8,6 +8,8 @@ const DB = "postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_e2e";
 const env = {
   DATABASE_URL: DB,
   AMQP_URL: process.env.AMQP_URL ?? "amqp://guest:guest@localhost:5672",
+  // Redis próprio do E2E (banco 2): estado de circuito não vaza para dev nem para os testes.
+  REDIS_URL: "redis://localhost:6379/2",
   JWT_SECRET: "e2e-secret-with-enough-length",
   GATEWAY_WEBHOOK_SECRET: "e2e-webhook-secret",
   LOG_LEVEL: "warn",

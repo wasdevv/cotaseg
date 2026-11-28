@@ -33,6 +33,12 @@ variable "mq_instance_type" {
   default = "mq.t3.micro"
 }
 
+variable "otel_endpoint" {
+  description = "Endpoint OTLP/HTTP do coletor de traces (ex.: um ADOT Collector). Vazio = tracing desligado."
+  type        = string
+  default     = ""
+}
+
 variable "redis_node_type" {
   type    = string
   default = "cache.t4g.micro"

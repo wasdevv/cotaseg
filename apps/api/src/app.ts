@@ -11,7 +11,7 @@ import { dashboardRoutes } from "./routes/dashboard";
 import { paymentRoutes } from "./routes/payments";
 import { policyRoutes } from "./routes/policies";
 import { quoteRoutes } from "./routes/quotes";
-import { apiMetrics, requestInfo, startRequest } from "./telemetry";
+import { apiMetrics, endRequestSpan, requestInfo, startRequest } from "./telemetry";
 
 export interface AppOptions extends Omit<Deps, "jwt"> {
   /** Token exigido em GET /metrics; sem ele a rota fica aberta (dev). */
@@ -34,6 +34,7 @@ export function createApp({ metricsToken, ...input }: AppOptions) {
       const seconds = (performance.now() - info.start) / 1000;
       // Rota como padrão (/quotes/:id), nunca a URL crua: id na label explode a cardinalidade.
       const labels = { method: request.method, route: route ? route.replace(/(.)\/$/, "$1") : "unmatched", status: String(status) };
+      endRequestSpan(request, labels.route, status);
       m.requests.inc(labels);
       m.duration.observe(seconds, { method: request.method, route: labels.route });
       log.info({ requestId: info.id, ...labels, ms: Math.round(seconds * 1000) }, "request");

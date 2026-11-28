@@ -120,7 +120,7 @@ describe("worker com circuito no Redis", () => {
     const { redisBreaker } = await import("@cotaseg/providers");
     const { startWorker } = await import("../../apps/worker/src/index");
     const { buildProviders } = await import("@cotaseg/providers");
-    const redis = new RedisClient(process.env.REDIS_URL ?? "redis://localhost:6379");
+    const redis = new RedisClient(process.env.REDIS_URL!);
     const keys = (await redis.send("KEYS", ["cotaseg:cb:*"])) as string[];
     if (keys.length) await redis.send("DEL", keys);
 
@@ -134,7 +134,7 @@ describe("worker com circuito no Redis", () => {
       relayIntervalMs: 20,
       logLevel: "silent",
       mailer,
-      redisUrl: process.env.REDIS_URL ?? "redis://localhost:6379",
+      redisUrl: process.env.REDIS_URL!,
     });
     await sim.chaos({ provider: "cobalto", down: true });
     // Padrão do breaker: abre com 5 falhas; 2 cotações × 4 tentativas passam disso.

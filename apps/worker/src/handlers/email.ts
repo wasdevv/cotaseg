@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@cotaseg/database";
 import type { Mailer } from "../mailer";
+import { inSpan, SpanKind } from "@cotaseg/observability";
 import { Transient, type JobHandler } from "../runner";
 
 /**
@@ -10,11 +11,13 @@ import { Transient, type JobHandler } from "../runner";
 export function emailHandler(db: PrismaClient, mailer: Mailer): JobHandler<{ emailId: string }> {
   return {
     kind: "email",
-    async handle(job) {
+    async handle(job, _log, ctx) {
       const email = await db.email.findUnique({ where: { id: job.emailId } });
       if (!email || email.status === "SENT") return;
       try {
-        const { messageId } = await mailer.send({ to: email.to, subject: email.subject, text: email.text });
+        const { messageId } = await inSpan("email send", ctx, { "cotaseg.email_id": email.id }, () =>
+          mailer.send({ to: email.to, subject: email.subject, text: email.text }),
+        SpanKind.CLIENT);
         await db.email.update({ where: { id: email.id }, data: { status: "SENT", sentAt: new Date(), providerMessageId: messageId, error: null } });
       } catch (err) {
         throw new Transient(`envio falhou: ${(err as Error).message}`);

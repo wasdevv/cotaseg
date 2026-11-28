@@ -33,14 +33,14 @@ resource "aws_cloudwatch_log_group" "app" {
 }
 
 locals {
-  common_env = [
+  common_env = concat(var.otel_endpoint == "" ? [] : [{ name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = var.otel_endpoint }], [
     { name = "APP_ENV", value = var.environment },
     { name = "AWS_REGION", value = var.region },
     { name = "DB_HOST", value = aws_db_instance.main.address },
     { name = "DB_NAME", value = "cotaseg" },
     { name = "DB_USER", value = "cotaseg" },
     { name = "LOG_LEVEL", value = "info" },
-  ]
+  ])
   db_password = [{ name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" }]
   app_secret  = aws_secretsmanager_secret.app.arn
   secret_key  = { for k in ["JWT_SECRET", "GATEWAY_WEBHOOK_SECRET", "METRICS_TOKEN", "AMQP_URL", "REDIS_URL"] : k => { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" } }

@@ -1,6 +1,7 @@
 import { GatewayError, settleCharge, splitInstallments, type GatewayClient } from "@cotaseg/billing";
 import { enqueue, type Prisma, type PrismaClient } from "@cotaseg/database";
 import type { Logger } from "pino";
+import { inSpan, SpanKind } from "@cotaseg/observability";
 import { Transient, type JobHandler } from "../runner";
 
 type Tx = Prisma.TransactionClient;
@@ -25,11 +26,11 @@ export async function cancelOpenInstallments(tx: Tx, policyId: string) {
 export function paymentHandler(db: PrismaClient, gateway: GatewayClient, webhookUrl: string): JobHandler<PaymentJob> {
   return {
     kind: "payment",
-    async handle(job) {
+    async handle(job, _log, ctx) {
       const pay = await db.payment.findUnique({ where: { id: job.paymentId }, include: { policy: true } });
       if (!pay || pay.status !== "PROCESSING" || pay.gatewayChargeId) return;
       try {
-        const charge = await gateway.createCharge(
+        const charge = await inSpan("gateway charge", ctx, { "cotaseg.payment_id": pay.id, "cotaseg.amount_cents": pay.amountCents }, () => gateway.createCharge(
           {
             reference: pay.id,
             amountCents: pay.amountCents,
@@ -37,7 +38,7 @@ export function paymentHandler(db: PrismaClient, gateway: GatewayClient, webhook
             webhookUrl,
           },
           `${pay.id}:${pay.chargeAttempts}`,
-        );
+        ), SpanKind.CLIENT);
         await db.payment.update({ where: { id: pay.id }, data: { gatewayChargeId: charge.id } });
         // O gateway pode ter respondido já com o resultado final (cobrança repetida, por exemplo).
         if (charge.status !== "pending") await db.$transaction((tx) => settleCharge(tx, charge.id, charge.status, charge.failureReason, "create"));

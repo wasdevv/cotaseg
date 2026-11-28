@@ -148,7 +148,7 @@ export function policyRoutes(d: Deps) {
         coverages: original.coverages,
       };
       // Chave derivada da apólice: renovar duas vezes devolve a mesma cotação de renovação.
-      const out = await createQuote(d.db, user.id, `renewal:${p.id}`, data, { traceId: traceIdOf(request), renewalOfId: p.id });
+      const out = await createQuote(d.db, user.id, `renewal:${p.id}`, data, { trace: traceIdOf(request), renewalOfId: p.id });
       if (out.kind === "conflict") return problem(409, "renovação já aberta com outros dados");
       return json(out.kind === "created" ? 201 : 200, toView(out.quote));
     })

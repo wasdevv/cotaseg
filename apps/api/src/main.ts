@@ -1,12 +1,13 @@
 import { RedisClient } from "bun";
 import { createDb } from "@cotaseg/database";
-import { createLogger, initSentry } from "@cotaseg/observability";
+import { createLogger, initSentry, initTracing } from "@cotaseg/observability";
 import { createApp } from "./app";
 import { RedisLoginThrottle } from "./auth";
 import { configFromEnv } from "./config";
 import { storageFromEnv } from "./storage";
 
 initSentry("api");
+initTracing("cotaseg-api");
 const port = Number(process.env.API_PORT ?? 4000);
 const log = createLogger("api");
 const throttle = process.env.REDIS_URL

@@ -1,6 +1,7 @@
 import type { QuoteRequest } from "@cotaseg/contracts";
-import { enqueueEmail, type Prisma, type PrismaClient } from "@cotaseg/database";
+import { enqueueEmail, traceFields, type Prisma, type PrismaClient } from "@cotaseg/database";
 import { ProviderError, type InsuranceProvider } from "@cotaseg/providers";
+import { inSpan, SpanKind, type Context } from "@cotaseg/observability";
 import { Transient, type JobHandler } from "../runner";
 
 export type PolicyJob = { policyId: string; action: "issue" | "cancel" };
@@ -32,7 +33,8 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
 
   const recipients = (p: NonNullable<Awaited<ReturnType<typeof load>>>) => [p.broker.email, ...(p.customer.email ? [p.customer.email] : [])];
 
-  async function issue(job: { policyId: string; traceId?: string }) {
+  async function issue(job: { policyId: string; traceId?: string; traceparent?: string }, ctx: Context) {
+    const trace = traceFields({ traceId: job.traceId, traceparent: job.traceparent });
     const p = await load(job.policyId);
     if (!p || (p.status !== "PENDING" && p.status !== "PROCESSING")) return;
     const adapter = d.providers.get(p.provider.code);
@@ -42,7 +44,7 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
     const req = p.quote.request as Omit<QuoteRequest, "customer">;
     let outcome;
     try {
-      outcome = await adapter.issuePolicy(
+      outcome = await inSpan(`issue ${p.provider.code}`, ctx, { "cotaseg.provider": p.provider.code, "cotaseg.policy_id": p.id }, () => adapter.issuePolicy(
         {
           reference: p.id,
           cpf: p.customer.cpf,
@@ -54,15 +56,15 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
           installments: p.installments,
         },
         AbortSignal.timeout(p.provider.timeoutMs ?? d.timeoutMs),
-      );
+      ), SpanKind.CLIENT);
     } catch (err) {
       const perr = err instanceof ProviderError ? err : new ProviderError((err as Error).message, false);
       await d.db.policy.update({ where: { id: p.id }, data: { lastError: perr.message } });
       if (perr.transient) throw new Transient(perr.message);
-      return reject(p.id, `erro de integração: ${perr.message}`, job.traceId);
+      return reject(p.id, `erro de integração: ${perr.message}`, trace);
     }
 
-    if (outcome.kind === "rejected") return reject(p.id, outcome.reason, job.traceId);
+    if (outcome.kind === "rejected") return reject(p.id, outcome.reason, trace);
 
     await d.db.$transaction(async (tx) => {
       const today = new Date(new Date().toISOString().slice(0, 10));
@@ -90,13 +92,13 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
             subject: `Apólice ${outcome.policyNumber} emitida`,
             text: `A apólice ${outcome.policyNumber} (${p.provider.name}) foi emitida.\nProtocolo: ${outcome.protocol}\nPrêmio: ${brl(p.premiumCents)} em ${p.installments}x\nVigência: ${today.toISOString().slice(0, 10)} a ${addYears(today, 1).toISOString().slice(0, 10)}`,
           },
-          job.traceId,
+          trace,
         );
       }
     });
   }
 
-  async function reject(policyId: string, reason: string, traceId?: string) {
+  async function reject(policyId: string, reason: string, trace?: ReturnType<typeof traceFields>) {
     await d.db.$transaction(async (tx) => {
       const { count } = await tx.policy.updateMany({
         where: { id: policyId, status: { in: ["PENDING", "PROCESSING"] } },
@@ -108,17 +110,19 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
       await enqueueEmail(
         tx,
         { to: p.broker.email, subject: "Emissão recusada", text: `A ${p.provider.name} recusou a emissão: ${reason}.\nVocê pode contratar outra seguradora da mesma cotação.` },
-        traceId,
+        trace,
       );
     });
   }
 
-  async function cancel(job: { policyId: string }) {
+  async function cancel(job: { policyId: string }, ctx: Context) {
     const p = await load(job.policyId);
     if (!p || p.status !== "ACTIVE" || !p.cancelRequestedAt || !p.policyNumber) return;
     const adapter = d.providers.get(p.provider.code)!;
     try {
-      await adapter.cancelPolicy(p.policyNumber, p.cancelReason ?? "a pedido do segurado", AbortSignal.timeout(p.provider.timeoutMs ?? d.timeoutMs));
+      await inSpan(`cancel ${p.provider.code}`, ctx, { "cotaseg.provider": p.provider.code, "cotaseg.policy_id": p.id }, () =>
+        adapter.cancelPolicy(p.policyNumber!, p.cancelReason ?? "a pedido do segurado", AbortSignal.timeout(p.provider.timeoutMs ?? d.timeoutMs)),
+      SpanKind.CLIENT);
     } catch (err) {
       const perr = err instanceof ProviderError ? err : new ProviderError((err as Error).message, false);
       await d.db.policy.update({ where: { id: p.id }, data: { lastError: perr.message } });
@@ -141,7 +145,7 @@ export function policyHandler(d: PolicyDeps): JobHandler<PolicyJob> {
 
   return {
     kind: "policy",
-    handle: (job) => (job.action === "cancel" ? cancel(job) : issue(job)),
+    handle: (job, _log, ctx) => (job.action === "cancel" ? cancel(job, ctx) : issue(job, ctx)),
     async onDead(job, err) {
       // Sem resposta confirmada não dá para dizer que a seguradora não emitiu: a apólice fica
       // PROCESSING com o erro à vista, e o admin reprocessa (seguro, pela chave de idempotência).

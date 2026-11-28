@@ -16,7 +16,7 @@ test("prints do README", async ({ page }) => {
 
   await page.goto("/quotes");
   await page.getByRole("link", { name: "Pedro Lins" }).click();
-  await expect(page.getByText("HTTP 503")).toBeVisible();
+  await expect(page.locator("tr", { hasText: "Cobalto" }).getByText("HTTP 503")).toBeVisible();
   await page.screenshot({ path: "docs/screenshots/cotacao.png", fullPage: true });
 
   await page.goto("/policies");

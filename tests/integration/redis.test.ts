@@ -4,7 +4,7 @@ import { redisBreaker } from "@cotaseg/providers";
 import { RedisLoginThrottle, sha256 } from "../../apps/api/src/auth";
 import { client, makeApp, resetDb } from "../helpers";
 
-const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
+const REDIS_URL = process.env.REDIS_URL!;
 const redis = new RedisClient(REDIS_URL);
 
 async function flush(pattern: string) {

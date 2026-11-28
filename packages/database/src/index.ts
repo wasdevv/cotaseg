@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 
 export * from "@prisma/client";
-export { enqueue, enqueueEmail } from "./outbox";
+export { enqueue, enqueueEmail, traceFields, type TraceMeta } from "./outbox";
 
 /**
  * DATABASE_URL direto (dev, testes) ou montada a partir das partes (ECS: a senha vem do segredo
