@@ -21,6 +21,10 @@ jobs:
         image: rabbitmq:3.13-management-alpine
         ports: ["5672:5672", "15672:15672"]
         options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 3s --health-retries 30
+      redis:
+        image: redis:7.4-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

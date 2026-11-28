@@ -1,6 +1,6 @@
 import { TERMINAL_RESULT_STATUSES, type ProviderJob, type QuoteRequest } from "@cotaseg/contracts";
 import type { PrismaClient, ResultStatus } from "@cotaseg/database";
-import { CircuitBreaker, ProviderError, type InsuranceProvider } from "@cotaseg/providers";
+import { ProviderError, type Breaker, type InsuranceProvider } from "@cotaseg/providers";
 import { Transient, type Job, type JobHandler } from "../runner";
 
 type Final = {
@@ -14,9 +14,9 @@ type Final = {
 export interface QuoteDeps {
   db: PrismaClient;
   providers: Map<string, InsuranceProvider>;
-  breakers: Map<string, CircuitBreaker>;
+  breakers: Map<string, Breaker>;
   defaultTimeoutMs: number;
-  newBreaker: () => CircuitBreaker;
+  newBreaker: (provider: string) => Breaker;
   observe?: (provider: string, outcome: string, latencyMs: number) => void;
 }
 
@@ -24,7 +24,7 @@ export interface QuoteDeps {
 export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
   const breakerFor = (code: string) => {
     let b = d.breakers.get(code);
-    if (!b) d.breakers.set(code, (b = d.newBreaker()));
+    if (!b) d.breakers.set(code, (b = d.newBreaker(code)));
     return b;
   };
 
@@ -46,7 +46,7 @@ export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
       if (!adapter || !result.provider.active) return finalize(d.db, job, { status: "UNAVAILABLE", error: "seguradora desativada" });
 
       const breaker = breakerFor(job.providerCode);
-      if (!breaker.tryAcquire()) {
+      if (!(await breaker.tryAcquire())) {
         d.observe?.(job.providerCode, "circuit_open", 0);
         return finalize(d.db, job, { status: "UNAVAILABLE", error: "circuito aberto" });
       }
@@ -60,7 +60,7 @@ export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
           { cpf: c.cpf, birthDate: c.birthDate.toISOString().slice(0, 10), cep: c.cep, vehicle: req.vehicle, coverages: req.coverages },
           AbortSignal.timeout(result.provider.timeoutMs ?? d.defaultTimeoutMs),
         );
-        breaker.onSuccess();
+        await breaker.onSuccess();
         const latencyMs = Math.round(performance.now() - started);
         d.observe?.(job.providerCode, outcome.kind, latencyMs);
         log.info({ provider: job.providerCode, latencyMs, outcome: outcome.kind }, "seguradora respondeu");
@@ -72,10 +72,10 @@ export function quoteHandler(d: QuoteDeps): JobHandler<ProviderJob> {
         const perr = err instanceof ProviderError ? err : new ProviderError(`erro interno: ${(err as Error).message}`, false);
         d.observe?.(job.providerCode, perr.transient ? "transient_error" : "error", latencyMs);
         if (!perr.transient) {
-          breaker.onSuccess(); // a seguradora respondeu; o erro é de contrato, não de disponibilidade
+          await breaker.onSuccess(); // a seguradora respondeu; o erro é de contrato, não de disponibilidade
           return finalize(d.db, job, { status: "FAILED", error: perr.message, latencyMs });
         }
-        breaker.onFailure();
+        await breaker.onFailure();
         throw new Transient(perr.message, { latencyMs });
       }
     },

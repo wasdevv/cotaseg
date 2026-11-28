@@ -125,6 +125,13 @@ resource "aws_security_group" "data" {
     security_groups = [aws_security_group.tasks.id]
   }
   ingress {
+    description     = "Redis (TLS) das tarefas"
+    from_port       = 6379
+    to_port         = 6379
+    protocol        = "tcp"
+    security_groups = [aws_security_group.tasks.id]
+  }
+  ingress {
     description     = "AMQPS das tarefas"
     from_port       = 5671
     to_port         = 5671

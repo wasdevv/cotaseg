@@ -10,7 +10,7 @@ const PasswordSchema = z.string().min(8, "mínimo 8 caracteres").max(128);
 
 export function authRoutes(d: Deps) {
   const authed = guard(d);
-  const throttle = new LoginThrottle();
+  const throttle = d.throttle ?? new LoginThrottle();
   const sess = sessions(d.db, d.config);
   const dummyHash = Bun.password.hash("timing-equalizer", "argon2id");
   const meta = (r: Request) => ({ userAgent: r.headers.get("user-agent"), ip: clientIp(r) });
@@ -29,16 +29,16 @@ export function authRoutes(d: Deps) {
       const parsed = LoginSchema.safeParse(body);
       if (!parsed.success) return problem(422, "dados inválidos", parsed.error.flatten());
       const email = parsed.data.email.toLowerCase();
-      if (throttle.blocked(email)) return problem(429, "muitas tentativas, tente mais tarde");
+      if (await throttle.blocked(email)) return problem(429, "muitas tentativas, tente mais tarde");
 
       const user = await d.db.user.findUnique({ where: { email } });
       // Verifica um hash qualquer quando o e-mail não existe: o tempo de resposta não revela quem tem conta.
       const ok = await Bun.password.verify(parsed.data.password, user?.passwordHash ?? (await dummyHash));
       if (!user || !ok || !user.active) {
-        throttle.fail(email);
+        await throttle.fail(email);
         return problem(401, "credenciais inválidas");
       }
-      throttle.reset(email);
+      await throttle.reset(email);
       const { session, refreshToken } = await sess.create(user.id, meta(request));
       await d.db.auditLog.create({ data: { userId: user.id, action: "auth.login", resource: "user", resourceId: user.id, metadata: { ip: clientIp(request) } } });
       return issue(user, session.id, refreshToken);

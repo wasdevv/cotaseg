@@ -1,3 +1,4 @@
+import type { RedisClient } from "bun";
 import { SignJWT, jwtVerify } from "jose";
 import type { PrismaClient, Role } from "@cotaseg/database";
 import type { Config } from "./config";
@@ -107,11 +108,14 @@ export function sessions(db: PrismaClient, config: Config) {
   };
 }
 
-/**
- * Limite de tentativas de login por e-mail (janela deslizante, em memória). Com mais de uma
- * instância da API isso iria para o Redis; aqui um processo basta e não esconde o comportamento.
- */
-export class LoginThrottle {
+export interface Throttle {
+  blocked(email: string): Promise<boolean> | boolean;
+  fail(email: string): Promise<void> | void;
+  reset(email: string): Promise<void> | void;
+}
+
+/** Limite de tentativas de login por e-mail, janela deslizante na memória deste processo. */
+export class LoginThrottle implements Throttle {
   private failures = new Map<string, number[]>();
   constructor(
     private readonly max = 5,
@@ -130,5 +134,54 @@ export class LoginThrottle {
   private recent(email: string) {
     const cutoff = Date.now() - this.windowMs;
     return (this.failures.get(email) ?? []).filter((t) => t > cutoff);
+  }
+}
+
+/**
+ * O mesmo limite compartilhado entre réplicas da API: com N instâncias atrás do ALB, a memória
+ * local daria N × 5 tentativas. Janela fixa a partir da primeira falha (INCR + PEXPIRE atômicos).
+ * Com o Redis fora, cai para o limite local — afrouxa, mas não abre a porta inteira.
+ */
+export class RedisLoginThrottle implements Throttle {
+  private readonly local: LoginThrottle;
+  constructor(
+    private readonly redis: RedisClient,
+    private readonly max = 5,
+    private readonly windowMs = 15 * 60_000,
+    private readonly onError: (err: unknown) => void = () => {},
+  ) {
+    this.local = new LoginThrottle(max, windowMs);
+  }
+  // O e-mail vai como hash na chave: nada de endereço em texto puro no Redis.
+  private key = (email: string) => `cotaseg:login:${sha256(email.toLowerCase())}`;
+
+  async blocked(email: string) {
+    try {
+      return Number((await this.redis.send("GET", [this.key(email)])) ?? 0) >= this.max;
+    } catch (err) {
+      this.onError(err);
+      return this.local.blocked(email);
+    }
+  }
+  async fail(email: string) {
+    this.local.fail(email);
+    try {
+      await this.redis.send("EVAL", [
+        "local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return n",
+        "1",
+        this.key(email),
+        String(this.windowMs),
+      ]);
+    } catch (err) {
+      this.onError(err);
+    }
+  }
+  async reset(email: string) {
+    this.local.reset(email);
+    try {
+      await this.redis.send("DEL", [this.key(email)]);
+    } catch (err) {
+      this.onError(err);
+    }
   }
 }

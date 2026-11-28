@@ -33,6 +33,11 @@ variable "mq_instance_type" {
   default = "mq.t3.micro"
 }
 
+variable "redis_node_type" {
+  type    = string
+  default = "cache.t4g.micro"
+}
+
 variable "api_desired_count" {
   type    = number
   default = 2

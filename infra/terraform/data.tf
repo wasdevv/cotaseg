@@ -46,6 +46,32 @@ resource "aws_mq_broker" "main" {
   }
 }
 
+# ---- Redis (ElastiCache): circuit breaker e limite de login compartilhados entre réplicas ----
+resource "aws_elasticache_subnet_group" "main" {
+  name       = local.name
+  subnet_ids = aws_subnet.private[*].id
+}
+
+resource "random_password" "redis" {
+  length  = 32
+  special = false
+}
+
+resource "aws_elasticache_replication_group" "main" {
+  replication_group_id       = local.name
+  description                = "estado compartilhado do cotaseg"
+  engine                     = "redis"
+  engine_version             = "7.1"
+  node_type                  = var.redis_node_type
+  num_cache_clusters         = 1
+  port                       = 6379
+  subnet_group_name          = aws_elasticache_subnet_group.main.name
+  security_group_ids         = [aws_security_group.data.id]
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
+  auth_token                 = random_password.redis.result
+}
+
 # ---- Documentos dos clientes (S3) ----
 resource "aws_s3_bucket" "documents" {
   bucket = "${local.name}-documents-${data.aws_caller_identity.current.account_id}"
@@ -111,6 +137,7 @@ resource "aws_secretsmanager_secret_version" "app" {
     JWT_SECRET             = random_password.jwt.result
     GATEWAY_WEBHOOK_SECRET = random_password.webhook.result
     METRICS_TOKEN          = random_password.metrics.result
+    REDIS_URL              = "rediss://:${random_password.redis.result}@${aws_elasticache_replication_group.main.primary_endpoint_address}:6379"
     AMQP_URL               = "amqps://cotaseg:${random_password.mq.result}@${replace(aws_mq_broker.main.instances[0].endpoints[0], "amqps://", "")}"
   })
 }

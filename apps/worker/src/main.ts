@@ -15,6 +15,7 @@ const worker = await startWorker({
   billingIntervalMs: num(process.env.BILLING_INTERVAL_MS),
   reconcileAfterMs: num(process.env.RECONCILE_AFTER_MS),
   metricsPort: num(process.env.WORKER_METRICS_PORT) ?? 9464,
+  redisUrl: process.env.REDIS_URL,
 });
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {

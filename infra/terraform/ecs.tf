@@ -43,7 +43,7 @@ locals {
   ]
   db_password = [{ name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" }]
   app_secret  = aws_secretsmanager_secret.app.arn
-  secret_key  = { for k in ["JWT_SECRET", "GATEWAY_WEBHOOK_SECRET", "METRICS_TOKEN", "AMQP_URL"] : k => { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" } }
+  secret_key  = { for k in ["JWT_SECRET", "GATEWAY_WEBHOOK_SECRET", "METRICS_TOKEN", "AMQP_URL", "REDIS_URL"] : k => { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" } }
 
   services = {
     api = {
@@ -56,7 +56,7 @@ locals {
         { name = "COOKIE_SECURE", value = "true" },
         { name = "S3_BUCKET", value = aws_s3_bucket.documents.bucket },
       ])
-      secrets = concat(local.db_password, [local.secret_key.JWT_SECRET, local.secret_key.GATEWAY_WEBHOOK_SECRET, local.secret_key.METRICS_TOKEN])
+      secrets = concat(local.db_password, [local.secret_key.JWT_SECRET, local.secret_key.GATEWAY_WEBHOOK_SECRET, local.secret_key.METRICS_TOKEN, local.secret_key.REDIS_URL])
     }
     worker = {
       cpu = 512, memory = 1024, port = 9464, desired = var.worker_desired_count
@@ -67,7 +67,7 @@ locals {
         { name = "MAILER", value = "ses" },
         { name = "MAIL_FROM", value = local.mail_from },
       ])
-      secrets = concat(local.db_password, [local.secret_key.AMQP_URL])
+      secrets = concat(local.db_password, [local.secret_key.AMQP_URL, local.secret_key.REDIS_URL])
     }
     web = {
       cpu         = 256, memory = 512, port = 3100, desired = 2

@@ -4,6 +4,7 @@
 x-app-env: &app-env
   DATABASE_URL: postgresql://cotaseg:cotaseg@postgres:5432/cotaseg
   AMQP_URL: amqp://guest:guest@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
   JWT_SECRET: ${JWT_SECRET:-troque-isto-em-producao}
   GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-dev-webhook-secret}
 
@@ -28,6 +29,27 @@ services:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 3s
       retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 20
+
+  s3:
+    # S3 compatível para dev e testes (o adapter S3 roda contra ele); produção usa o S3 da AWS.
+    image: adobe/s3mock@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cotaseg-docs,cotaseg-test
+      initialBuckets: cotaseg-docs,cotaseg-test
+    ports: ["9090:9090"]
+
+  jaeger:
+    # Visualização dos traces (OTLP em :4318, interface em :16686).
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686", "4318:4318"]
 
   migrate:
     profiles: [app]
@@ -58,6 +80,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   worker:
     profiles: [app]
@@ -71,6 +94,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
       sim: { condition: service_started }
 
   web:

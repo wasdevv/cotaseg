@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient, Role } from "@cotaseg/database";
-import { tokens, type AuthUser, type Tokens } from "./auth";
+import { tokens, type AuthUser, type Throttle, type Tokens } from "./auth";
 import type { Config } from "./config";
 import { problem } from "./http";
 import { requestInfo } from "./telemetry";
@@ -9,6 +9,8 @@ export interface Deps {
   config: Config;
   jwt: Tokens;
   storage: import("./storage").Storage;
+  /** Limite de login; padrão em memória. Com várias réplicas, use o RedisLoginThrottle. */
+  throttle?: Throttle;
 }
 
 export function makeDeps(p: Omit<Deps, "jwt">): Deps {

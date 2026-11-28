@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach } from "bun:test";
 import amqp from "amqplib";
 import { GatewayClient } from "@cotaseg/billing";
-import { buildProviders, CircuitBreaker } from "@cotaseg/providers";
+import { buildProviders, CircuitBreaker, memoryBreaker } from "@cotaseg/providers";
 import { MemoryMailer } from "../apps/worker/src/mailer";
 import { startWorker, type WorkerOptions } from "../apps/worker/src/index";
 import { KINDS, queues } from "../apps/worker/src/topology";
@@ -49,7 +49,7 @@ export function useStack(extra: Partial<WorkerOptions> = {}) {
       retryDelaysMs: RETRY_DELAYS,
       timeoutMs: 1_500,
       relayIntervalMs: 20,
-      breaker: () => new CircuitBreaker(4, 60_000),
+      breaker: () => memoryBreaker(new CircuitBreaker(4, 60_000)),
       logLevel: "silent",
       mailer,
       gateway: new GatewayClient(sim.url, 2_000),

@@ -71,7 +71,7 @@ test("timeout por seguradora: a lenta falha sem segurar as outras", async () => 
 test("circuito aberto: depois de 4 falhas seguidas, a cotação seguinte nem chama a seguradora", async () => {
   await sim.chaos({ provider: "cobalto", down: true });
   await completed(await createQuote()); // 4 falhas → circuito abre na 4ª
-  expect(stack.worker!.breakers.get("cobalto")!.current).toBe("OPEN");
+  expect(await stack.worker!.breakers.get("cobalto")!.state()).toBe("OPEN");
 
   const r = byCode(await completed(await createQuote(quotePayload({ coverages: ["GLASS"] }))));
   expect(r.cobalto!.status).toBe("UNAVAILABLE");
@@ -112,4 +112,37 @@ test("e-mail enfileirado no outbox é enviado pelo worker e marcado SENT", async
   });
   expect(email.providerMessageId).toStartWith("dev-");
   expect(mailer.sent.at(-1)!.to).toBe("ana@t.dev");
+});
+
+describe("worker com circuito no Redis", () => {
+  test("seguradora fora do ar abre o circuito compartilhado, visível para qualquer outro worker", async () => {
+    const { RedisClient } = await import("bun");
+    const { redisBreaker } = await import("@cotaseg/providers");
+    const { startWorker } = await import("../../apps/worker/src/index");
+    const { buildProviders } = await import("@cotaseg/providers");
+    const redis = new RedisClient(process.env.REDIS_URL ?? "redis://localhost:6379");
+    const keys = (await redis.send("KEYS", ["cotaseg:cb:*"])) as string[];
+    if (keys.length) await redis.send("DEL", keys);
+
+    await stack.worker!.stop();
+    stack.worker = await startWorker({
+      db,
+      amqpUrl: process.env.AMQP_URL ?? "amqp://guest:guest@localhost:5672",
+      providers: buildProviders(sim.url),
+      retryDelaysMs: RETRY_DELAYS,
+      timeoutMs: 1_500,
+      relayIntervalMs: 20,
+      logLevel: "silent",
+      mailer,
+      redisUrl: process.env.REDIS_URL ?? "redis://localhost:6379",
+    });
+    await sim.chaos({ provider: "cobalto", down: true });
+    // Padrão do breaker: abre com 5 falhas; 2 cotações × 4 tentativas passam disso.
+    await completed(await createQuote());
+    await completed(await createQuote(quotePayload({ coverages: ["GLASS"] })));
+
+    const otherWorker = redisBreaker(redis, "cobalto");
+    expect(await otherWorker.state()).toBe("OPEN");
+    redis.close();
+  });
 });

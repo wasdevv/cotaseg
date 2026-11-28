@@ -1,7 +1,8 @@
 import amqp from "amqplib";
 import type { PrismaClient } from "@cotaseg/database";
 import { createLogger, Registry } from "@cotaseg/observability";
-import { CircuitBreaker, type InsuranceProvider } from "@cotaseg/providers";
+import { RedisClient } from "bun";
+import { CircuitBreaker, memoryBreaker, redisBreaker, type Breaker, type InsuranceProvider } from "@cotaseg/providers";
 import { GatewayClient } from "@cotaseg/billing";
 import { emailHandler } from "./handlers/email";
 import { cancelOpenInstallments, createInstallments, paymentHandler, reconcile, scheduleDueCharges } from "./handlers/payment";
@@ -22,7 +23,10 @@ export interface WorkerOptions {
   /** Mensagens em voo por fila e processo — o teto de chamadas simultâneas às seguradoras. */
   concurrency?: number;
   relayIntervalMs?: number;
-  breaker?: () => CircuitBreaker;
+  /** Circuito por seguradora. Padrão: compartilhado no Redis se houver redisUrl, senão local. */
+  breaker?: (provider: string) => Breaker;
+  /** Redis para o estado compartilhado entre workers (circuit breaker). */
+  redisUrl?: string;
   logLevel?: string;
   mailer?: Mailer;
   gateway?: GatewayClient;
@@ -65,7 +69,23 @@ export async function startWorker(o: WorkerOptions) {
   const setupCh = await conn.createConfirmChannel();
   await assertTopology(setupCh, retryDelaysMs);
 
-  const breakers = new Map<string, CircuitBreaker>();
+  const breakers = new Map<string, Breaker>();
+  const redis = o.redisUrl ? new RedisClient(o.redisUrl) : null;
+  let redisErrorLogged = 0;
+  const newBreaker =
+    o.breaker ??
+    (redis
+      ? (provider: string) =>
+          redisBreaker(redis, provider, {
+            onRedisError: (err) => {
+              // Uma linha por minuto no máximo: Redis fora não pode afogar o log.
+              if (Date.now() - redisErrorLogged > 60_000) {
+                redisErrorLogged = Date.now();
+                log.error({ err }, "Redis indisponível; circuito local até voltar");
+              }
+            },
+          })
+      : () => memoryBreaker(new CircuitBreaker()));
   const gateway = o.gateway ?? new GatewayClient(process.env.GATEWAY_URL ?? "http://localhost:4100");
   const handlers: JobHandler<any>[] = [
     quoteHandler({
@@ -73,7 +93,7 @@ export async function startWorker(o: WorkerOptions) {
       providers: o.providers,
       breakers,
       defaultTimeoutMs: o.timeoutMs ?? 3_000,
-      newBreaker: o.breaker ?? (() => new CircuitBreaker()),
+      newBreaker,
       observe: (provider, outcome, ms) => {
         providerCalls.inc({ provider, outcome });
         if (outcome !== "circuit_open") providerSeconds.observe(ms / 1000, { provider });
@@ -122,7 +142,7 @@ export async function startWorker(o: WorkerOptions) {
         await scheduleDueCharges(o.db);
         await reconcile(o.db, gateway, o.reconcileAfterMs ?? 120_000, log);
         outboxBacklog.set(await o.db.outboxEvent.count({ where: { publishedAt: null } }));
-        for (const [provider, b] of breakers) circuit.set({ CLOSED: 0, HALF_OPEN: 1, OPEN: 2 }[b.current], { provider });
+        for (const [provider, b] of breakers) circuit.set({ CLOSED: 0, HALF_OPEN: 1, OPEN: 2 }[await b.state()], { provider });
       } catch (err) {
         log.error({ err }, "laço de cobrança falhou");
       }
@@ -153,6 +173,7 @@ export async function startWorker(o: WorkerOptions) {
       await billingLoop;
       await Promise.allSettled([...inflight]);
       metricsServer?.stop();
+      redis?.close();
       await conn.close();
     },
   };
