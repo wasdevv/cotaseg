@@ -4,7 +4,7 @@ import { Elysia } from "elysia";
 import { randomToken, sha256, type AuthUser } from "../auth";
 import { customerScope, guard, traceIdOf, type Deps } from "../context";
 import { isUuid, pageParams, problem } from "../http";
-import { LocalStorage, sniff } from "../storage";
+import { LocalStorage, contentDisposition, sniff } from "../storage";
 
 const MAX_UPLOAD = 10 * 1024 * 1024;
 const KINDS = ["CNH", "CRLV", "PROOF_OF_ADDRESS", "OTHER"] as const;
@@ -205,8 +205,7 @@ export function customerRoutes(d: Deps) {
       const key = params["*"];
       if (!local.verify(key, String(query.exp ?? ""), String(query.sig ?? ""))) return problem(403, "link inválido ou expirado");
       const file = Bun.file(local.path(key));
-      const name = String(query.name ?? "documento").replace(/["\r\n]/g, "");
-      return new Response(file, { headers: { "content-disposition": `attachment; filename="${name}"` } });
+      return new Response(file, { headers: { "content-disposition": contentDisposition(String(query.name ?? "documento")) } });
     });
   }
   return routes;

@@ -1,29 +1,43 @@
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-/** Onde moram os documentos dos clientes. O front nunca recebe a chave, só uma URL que expira. */
+/**
+ * Onde moram os documentos dos clientes. O front nunca recebe a chave, só uma URL que expira.
+ * Não há delete: remover documento é lógico (deleted_at), o arquivo fica para a auditoria.
+ */
 export interface Storage {
   put(key: string, data: Blob): Promise<void>;
   /** URL de download válida por `expiresIn` segundos. */
   signedUrl(key: string, expiresIn: number, fileName: string): string;
-  delete(key: string): Promise<void>;
+}
+
+/** `attachment` com nome ASCII de reserva e o nome real em UTF-8 (RFC 6266/5987): "CNH João.pdf" chega certo. */
+export function contentDisposition(fileName: string) {
+  const ascii = fileName.normalize("NFD").replace(/[^\x20-\x7e]/g, "").replace(/["\\]/g, "") || "documento";
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+}
+
+export interface S3Options {
+  bucket: string;
+  region?: string;
+  /** S3 compatível (s3mock em dev/testes). Na AWS, omitido: usa o endpoint regional e as credenciais da tarefa. */
+  endpoint?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
 }
 
 /** Produção: S3 pelo cliente nativo do Bun, URL pré-assinada do próprio S3. */
 export class S3Storage implements Storage {
   private readonly s3: Bun.S3Client;
-  constructor(bucket: string) {
-    this.s3 = new Bun.S3Client({ bucket, region: process.env.AWS_REGION });
+  constructor(o: S3Options) {
+    this.s3 = new Bun.S3Client(o);
   }
   async put(key: string, data: Blob) {
     await this.s3.write(key, data, { type: data.type });
   }
   signedUrl(key: string, expiresIn: number, fileName: string) {
-    return this.s3.presign(key, { expiresIn, contentDisposition: `attachment; filename="${encodeURIComponent(fileName)}"` } as Bun.S3FilePresignOptions);
-  }
-  async delete(key: string) {
-    await this.s3.delete(key);
+    return this.s3.presign(key, { expiresIn, contentDisposition: contentDisposition(fileName) });
   }
 }
 
@@ -51,9 +65,6 @@ export class LocalStorage implements Storage {
     await mkdir(dirname(p), { recursive: true });
     await Bun.write(p, data);
   }
-  async delete(key: string) {
-    await rm(this.path(key), { force: true });
-  }
 
   private sign(key: string, exp: number) {
     return createHmac("sha256", this.secret).update(`${key}\n${exp}`).digest("base64url");
@@ -72,8 +83,15 @@ export class LocalStorage implements Storage {
   }
 }
 
-export function storageFromEnv(baseUrl: string, secret: string): Storage {
-  return process.env.S3_BUCKET ? new S3Storage(process.env.S3_BUCKET) : new LocalStorage(process.env.STORAGE_DIR ?? "storage", baseUrl, secret);
+export function storageFromEnv(baseUrl: string, secret: string, env = process.env): Storage {
+  if (!env.S3_BUCKET) return new LocalStorage(env.STORAGE_DIR ?? "storage", baseUrl, secret);
+  return new S3Storage({
+    bucket: env.S3_BUCKET,
+    region: env.AWS_REGION,
+    endpoint: env.S3_ENDPOINT,
+    accessKeyId: env.S3_ACCESS_KEY_ID,
+    secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+  });
 }
 
 /** Tipo real pelos primeiros bytes — não confia no content-type nem na extensão do upload. */
