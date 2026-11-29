@@ -10,6 +10,13 @@ datasource db {
 enum Role {
   ADMIN
   BROKER
+  CUSTOMER
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
 }
 
 enum QuoteStatus {
@@ -32,10 +39,17 @@ model User {
   email        String     @unique
   passwordHash String     @map("password_hash")
   role         Role
+  active       Boolean    @default(true)
   createdAt    DateTime   @default(now()) @map("created_at")
-  customers    Customer[]
+  customers    Customer[] @relation("BrokerCustomers")
+  accounts     Customer[] @relation("CustomerAccount")
   quotes       Quote[]
   auditLogs    AuditLog[]
+  sessions     Session[]
+  resetTokens  PasswordResetToken[]
+  uploads      CustomerDocument[]
+  brokered     Policy[]   @relation("PolicyBroker")
+  requested    Policy[]   @relation("PolicyRequester")
 
   @@map("users")
 }
@@ -47,12 +61,22 @@ model Customer {
   cpf       String   @db.Char(11)
   birthDate DateTime @map("birth_date") @db.Date
   cep       String   @db.Char(8)
-  createdAt DateTime @default(now()) @map("created_at")
-  broker    User     @relation(fields: [brokerId], references: [id])
+  email     String?
+  phone     String?
+  /// Conta de acesso do próprio segurado (perfil CUSTOMER), criada pelo convite do corretor.
+  userId    String?   @map("user_id") @db.Uuid
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at")
+  broker    User      @relation("BrokerCustomers", fields: [brokerId], references: [id])
+  account   User?     @relation("CustomerAccount", fields: [userId], references: [id])
   quotes    Quote[]
+  documents CustomerDocument[]
+  policies  Policy[]
 
   // O mesmo CPF pode ser cliente de dois corretores; cada um vê só o seu cadastro.
   @@unique([brokerId, cpf])
+  @@index([userId])
   @@map("customers")
 }
 
@@ -60,8 +84,11 @@ model InsuranceProvider {
   id      String        @id @default(uuid()) @db.Uuid
   code    String        @unique
   name    String
-  active  Boolean       @default(true)
-  results QuoteResult[]
+  active    Boolean       @default(true)
+  /// Timeout por seguradora, editável no painel; null = padrão do worker.
+  timeoutMs Int?          @map("timeout_ms")
+  results   QuoteResult[]
+  policies  Policy[]
 
   @@map("insurance_providers")
 }
@@ -74,11 +101,15 @@ model Quote {
   request        Json
   idempotencyKey String        @map("idempotency_key")
   requestHash    String        @map("request_hash") @db.Char(64)
+  /// Cotação aberta pela renovação de uma apólice.
+  renewalOfId    String?       @map("renewal_of_id") @db.Uuid
   createdAt      DateTime      @default(now()) @map("created_at")
   broker         User          @relation(fields: [brokerId], references: [id])
   customer       Customer      @relation(fields: [customerId], references: [id])
+  renewalOf      Policy?       @relation("Renewal", fields: [renewalOfId], references: [id])
   results        QuoteResult[]
   events         QuoteEvent[]
+  policies       Policy[]
 
   @@unique([brokerId, idempotencyKey])
   @@index([brokerId, createdAt(sort: Desc)])
@@ -98,6 +129,7 @@ model QuoteResult {
   updatedAt    DateTime          @updatedAt @map("updated_at")
   quote        Quote             @relation(fields: [quoteId], references: [id], onDelete: Cascade)
   provider     InsuranceProvider @relation(fields: [providerId], references: [id])
+  policy       Policy?
 
   @@unique([quoteId, providerId])
   @@map("quote_results")
@@ -139,4 +171,166 @@ model AuditLog {
 
   @@index([resource, resourceId])
   @@map("audit_logs")
+}
+
+/// Um refresh token por linha. Rotacionar marca rotated_at e cria a próxima linha da mesma família;
+/// apresentar um token já rotacionado é sinal de roubo e revoga a família inteira.
+model Session {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  familyId   String    @map("family_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash") @db.Char(64)
+  expiresAt  DateTime  @map("expires_at")
+  rotatedAt  DateTime? @map("rotated_at")
+  revokedAt  DateTime? @map("revoked_at")
+  userAgent  String?   @map("user_agent")
+  ip         String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+}
+
+model Email {
+  id                String      @id @default(uuid()) @db.Uuid
+  to                String
+  subject           String
+  text              String
+  status            EmailStatus @default(PENDING)
+  providerMessageId String?     @map("provider_message_id")
+  error             String?
+  sentAt            DateTime?   @map("sent_at")
+  createdAt         DateTime    @default(now()) @map("created_at")
+
+  @@map("emails")
+}
+
+enum DocumentKind {
+  CNH
+  CRLV
+  PROOF_OF_ADDRESS
+  OTHER
+}
+
+model CustomerDocument {
+  id           String       @id @default(uuid()) @db.Uuid
+  customerId   String       @map("customer_id") @db.Uuid
+  kind         DocumentKind
+  fileName     String       @map("file_name")
+  contentType  String       @map("content_type")
+  size         Int
+  storageKey   String       @unique @map("storage_key")
+  uploadedById String       @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at")
+  deletedAt    DateTime?    @map("deleted_at")
+  customer     Customer     @relation(fields: [customerId], references: [id])
+  uploadedBy   User         @relation(fields: [uploadedById], references: [id])
+
+  @@index([customerId])
+  @@map("customer_documents")
+}
+
+enum PolicyStatus {
+  PENDING
+  PROCESSING
+  ACTIVE
+  REJECTED
+  CANCELLED
+}
+
+model Policy {
+  id                String            @id @default(uuid()) @db.Uuid
+  quoteId           String            @map("quote_id") @db.Uuid
+  resultId          String            @unique @map("result_id") @db.Uuid
+  customerId        String            @map("customer_id") @db.Uuid
+  brokerId          String            @map("broker_id") @db.Uuid
+  providerId        String            @map("provider_id") @db.Uuid
+  requestedById     String            @map("requested_by_id") @db.Uuid
+  idempotencyKey    String            @map("idempotency_key")
+  status            PolicyStatus      @default(PENDING)
+  premiumCents      Int               @map("premium_cents")
+  installments      Int
+  policyNumber      String?           @unique @map("policy_number")
+  protocol          String?
+  startsAt          DateTime?         @map("starts_at") @db.Date
+  endsAt            DateTime?         @map("ends_at") @db.Date
+  rejectionReason   String?           @map("rejection_reason")
+  /// Última falha de integração; com status PROCESSING significa "emissão não confirmada".
+  lastError         String?           @map("last_error")
+  cancelRequestedAt DateTime?         @map("cancel_requested_at")
+  cancelReason      String?           @map("cancel_reason")
+  cancelledAt       DateTime?         @map("cancelled_at")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+  quote             Quote             @relation(fields: [quoteId], references: [id])
+  result            QuoteResult       @relation(fields: [resultId], references: [id])
+  customer          Customer          @relation(fields: [customerId], references: [id])
+  broker            User              @relation("PolicyBroker", fields: [brokerId], references: [id])
+  requestedBy       User              @relation("PolicyRequester", fields: [requestedById], references: [id])
+  provider          InsuranceProvider @relation(fields: [providerId], references: [id])
+  renewals          Quote[]           @relation("Renewal")
+  payments          Payment[]
+
+  @@unique([requestedById, idempotencyKey])
+  @@index([brokerId, status])
+  @@index([customerId])
+  @@index([quoteId])
+  @@map("policies")
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  CANCELLED
+}
+
+/// Uma linha por parcela. PROCESSING = cobrança enviada ao gateway, aguardando webhook ou conciliação.
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  policyId          String        @map("policy_id") @db.Uuid
+  number            Int
+  amountCents       Int           @map("amount_cents")
+  dueDate           DateTime      @map("due_date") @db.Date
+  status            PaymentStatus @default(PENDING)
+  /// Quantas cobranças já foram abertas; entra na chave de idempotência do gateway.
+  chargeAttempts    Int           @default(0) @map("charge_attempts")
+  gatewayChargeId   String?       @unique @map("gateway_charge_id")
+  chargeRequestedAt DateTime?     @map("charge_requested_at")
+  paidAt            DateTime?     @map("paid_at")
+  failureReason     String?       @map("failure_reason")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+  policy            Policy        @relation(fields: [policyId], references: [id])
+
+  @@unique([policyId, number])
+  @@index([status, dueDate])
+  @@map("payments")
+}
+
+/// Webhooks recebidos, pela chave do evento no gateway: o mesmo evento duas vezes vira um registro só.
+model WebhookEvent {
+  id          String    @id
+  type        String
+  payload     Json
+  receivedAt  DateTime  @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+  outcome     String?
+
+  @@map("webhook_events")
 }

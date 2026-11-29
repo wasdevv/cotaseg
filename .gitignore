@@ -3,3 +3,7 @@ node_modules
 .next
 *.tsbuildinfo
 dist
+storage
+tmp
+test-results
+playwright-report

@@ -1,26 +1,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { createApp } from "../../apps/api/src/app";
-import { cpf, db, quotePayload, resetDb } from "../helpers";
+import { client, cpf, db, makeApp, quotePayload, resetDb } from "../helpers";
 
-const app = createApp({ db, jwtSecret: "test-secret" });
-
-const req = (method: string, path: string, opts: { token?: string; body?: unknown; key?: string } = {}) =>
-  app.handle(
-    new Request(`http://localhost${path}`, {
-      method,
-      headers: {
-        "content-type": "application/json",
-        ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
-        ...(opts.key ? { "idempotency-key": opts.key } : {}),
-      },
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    }),
-  );
-
-async function login(email: string) {
-  const res = await req("POST", "/auth/login", { body: { email, password: "senha123" } });
-  return ((await res.json()) as { token: string }).token;
-}
+const app = makeApp();
+const { req, token: login } = client(app);
 
 beforeEach(resetDb);
 
@@ -32,7 +14,7 @@ describe("autenticação", () => {
 
   test("6ª tentativa errada seguida → 429, mesmo com a senha certa", async () => {
     // Instância própria: o throttle vive na memória do app e não pode vazar para os outros testes.
-    const isolated = createApp({ db, jwtSecret: "test-secret" });
+    const isolated = makeApp();
     const attempt = (password: string) =>
       isolated.handle(
         new Request("http://localhost/auth/login", {

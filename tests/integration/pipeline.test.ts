@@ -1,88 +1,23 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import amqp from "amqplib";
-import { buildProviders, CircuitBreaker } from "@cotaseg/providers";
-import { createApp } from "../../apps/api/src/app";
-import { startWorker } from "../../apps/worker/src/index";
-import { DLQ, JOB_QUEUE, retryQueue } from "../../apps/worker/src/topology";
-import { AMQP_URL, db, quotePayload, resetDb, startSim, waitFor } from "../helpers";
+import { describe, expect, test } from "bun:test";
+import { queues } from "../../apps/worker/src/topology";
+import { db, quotePayload, waitFor } from "../helpers";
+import { RETRY_DELAYS, completedQuote as completed, createQuote as create, useStack } from "../stack";
 
 /**
  * Ponta a ponta com peças reais: API → Postgres (outbox) → relay → RabbitMQ → worker →
- * seguradoras simuladas por HTTP → Postgres. Delays de retry encurtados para o teste.
+ * seguradoras simuladas por HTTP → Postgres.
  */
-const RETRY_DELAYS = [50, 100, 200];
-const sim = startSim();
-const app = createApp({ db, jwtSecret: "test-secret" });
-let worker: Awaited<ReturnType<typeof startWorker>>;
-let conn: amqp.ChannelModel;
-let ch: amqp.Channel;
-
-async function purge() {
-  for (const q of [JOB_QUEUE, DLQ, ...RETRY_DELAYS.map(retryQueue)]) await ch.purgeQueue(q);
-}
-
-async function startFreshWorker() {
-  worker = await startWorker({
-    db,
-    amqpUrl: AMQP_URL,
-    providers: buildProviders(sim.url),
-    retryDelaysMs: RETRY_DELAYS,
-    timeoutMs: 1_500,
-    relayIntervalMs: 20,
-    breaker: () => new CircuitBreaker(4, 60_000),
-    logLevel: "silent",
-  });
-}
-
-async function createQuote(body = quotePayload()) {
-  const login = await app.handle(
-    new Request("http://localhost/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "ana@t.dev", password: "senha123" }),
-    }),
-  );
-  const { token } = (await login.json()) as { token: string };
-  const res = await app.handle(
-    new Request("http://localhost/quotes", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() },
-      body: JSON.stringify(body),
-    }),
-  );
-  return ((await res.json()) as { id: string }).id;
-}
-
-const completed = (id: string) =>
-  waitFor(async () => {
-    const q = await db.quote.findUnique({ where: { id }, include: { results: { include: { provider: true } } } });
-    return q?.status === "COMPLETED" ? q : null;
-  });
-
-const byCode = (q: Awaited<ReturnType<typeof completed>>) =>
-  Object.fromEntries(q.results.map((r) => [r.provider.code, r]));
-
-beforeAll(async () => {
-  conn = await amqp.connect(AMQP_URL);
-  ch = await conn.createChannel();
-});
-
-beforeEach(async () => {
-  await worker?.stop();
-  await resetDb();
-  await sim.reset();
-  await startFreshWorker();
-  await purge();
-});
-
-afterAll(async () => {
-  await worker?.stop();
-  await conn.close();
-  sim.stop();
-});
+const stack = useStack();
+const { sim, api, mailer } = stack;
+const Q = queues("quote");
+const createQuote = (body = quotePayload()) => create(api, body);
+const byCode = (q: Awaited<ReturnType<typeof completed>>) => Object.fromEntries(q.results.map((r) => [r.provider.code, r]));
 
 test("caminho feliz: as três seguradoras cotam e a cotação conclui", async () => {
   const q = await completed(await createQuote());
+  const metrics = stack.worker!.registry.render();
+  expect(metrics).toContain('provider_calls_total{provider="atlas",outcome="quoted"} 1');
+  expect(metrics).toContain('jobs_total{kind="quote",outcome="ok"} 3');
   const r = byCode(q);
   for (const code of ["atlas", "boreal", "cobalto"]) {
     expect(r[code]!.status).toBe("QUOTED");
@@ -104,7 +39,7 @@ test("seguradora fora do ar não impede as outras; esgota retries e vai para a D
   expect(r.cobalto!.error).toBe("HTTP 503");
 
   const dlq = await waitFor(async () => {
-    const { messageCount } = await ch.checkQueue(DLQ);
+    const { messageCount } = await stack.ch!.checkQueue(Q.dlq);
     return messageCount === 1 ? messageCount : null;
   });
   expect(dlq).toBe(1);
@@ -136,7 +71,7 @@ test("timeout por seguradora: a lenta falha sem segurar as outras", async () => 
 test("circuito aberto: depois de 4 falhas seguidas, a cotação seguinte nem chama a seguradora", async () => {
   await sim.chaos({ provider: "cobalto", down: true });
   await completed(await createQuote()); // 4 falhas → circuito abre na 4ª
-  expect(worker.breakers.get("cobalto")!.current).toBe("OPEN");
+  expect(await stack.worker!.breakers.get("cobalto")!.state()).toBe("OPEN");
 
   const r = byCode(await completed(await createQuote(quotePayload({ coverages: ["GLASS"] }))));
   expect(r.cobalto!.status).toBe("UNAVAILABLE");
@@ -152,7 +87,7 @@ test("mensagem entregue em dobro não processa duas vezes", async () => {
   const eventsBefore = await db.quoteEvent.count({ where: { quoteId: id } });
 
   // Simula redelivery do broker: a mesma mensagem da 1ª tentativa chega de novo.
-  ch.sendToQueue(JOB_QUEUE, Buffer.from(JSON.stringify({ resultId: atlas.id, quoteId: id, providerCode: "atlas", attempt: 1 })));
+  stack.ch!.sendToQueue(Q.main, Buffer.from(JSON.stringify({ resultId: atlas.id, quoteId: id, providerCode: "atlas", attempt: 1 })));
   await Bun.sleep(300);
 
   expect(await db.quoteEvent.count({ where: { quoteId: id } })).toBe(eventsBefore);
@@ -166,5 +101,48 @@ describe("recusa", () => {
     expect(r.boreal!.status).toBe("DECLINED");
     expect(r.boreal!.attempts).toBe(1);
     expect(r.boreal!.error).toContain("aplicativo");
+  });
+});
+
+test("e-mail enfileirado no outbox é enviado pelo worker e marcado SENT", async () => {
+  await api.req("POST", "/auth/password/forgot", { body: { email: "ana@t.dev" } });
+  const email = await waitFor(async () => {
+    const e = await db.email.findFirst();
+    return e?.status === "SENT" ? e : null;
+  });
+  expect(email.providerMessageId).toStartWith("dev-");
+  expect(mailer.sent.at(-1)!.to).toBe("ana@t.dev");
+});
+
+describe("worker com circuito no Redis", () => {
+  test("seguradora fora do ar abre o circuito compartilhado, visível para qualquer outro worker", async () => {
+    const { RedisClient } = await import("bun");
+    const { redisBreaker } = await import("@cotaseg/providers");
+    const { startWorker } = await import("../../apps/worker/src/index");
+    const { buildProviders } = await import("@cotaseg/providers");
+    const redis = new RedisClient(process.env.REDIS_URL!);
+    const keys = (await redis.send("KEYS", ["cotaseg:cb:*"])) as string[];
+    if (keys.length) await redis.send("DEL", keys);
+
+    await stack.worker!.stop();
+    stack.worker = await startWorker({
+      db,
+      amqpUrl: process.env.AMQP_URL ?? "amqp://guest:guest@localhost:5672",
+      providers: buildProviders(sim.url),
+      retryDelaysMs: RETRY_DELAYS,
+      timeoutMs: 1_500,
+      relayIntervalMs: 20,
+      logLevel: "silent",
+      mailer,
+      redisUrl: process.env.REDIS_URL!,
+    });
+    await sim.chaos({ provider: "cobalto", down: true });
+    // Padrão do breaker: abre com 5 falhas; 2 cotações × 4 tentativas passam disso.
+    await completed(await createQuote());
+    await completed(await createQuote(quotePayload({ coverages: ["GLASS"] })));
+
+    const otherWorker = redisBreaker(redis, "cobalto");
+    expect(await otherWorker.state()).toBe("OPEN");
+    redis.close();
   });
 });

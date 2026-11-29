@@ -1,3 +1,14 @@
+# `docker compose up -d` sobe só a infraestrutura (dev local com bun run dev:*).
+# `docker compose --profile app up -d --build` sobe a aplicação inteira em contêineres.
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://cotaseg:cotaseg@postgres:5432/cotaseg
+  AMQP_URL: amqp://guest:guest@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  JWT_SECRET: ${JWT_SECRET:-troque-isto-em-producao}
+  GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-dev-webhook-secret}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -20,5 +31,79 @@ services:
       interval: 3s
       retries: 30
 
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 20
+
+  s3:
+    # S3 compatível para dev e testes (o adapter S3 roda contra ele); produção usa o S3 da AWS.
+    image: adobe/s3mock@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: cotaseg-docs,cotaseg-test
+    ports: ["9090:9090"]
+
+  jaeger:
+    # Visualização dos traces (OTLP em :4318, interface em :16686).
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686", "4318:4318"]
+
+  migrate:
+    profiles: [app]
+    build: { context: ., target: migrate }
+    environment: { <<: *app-env, SEED: "true" }
+    depends_on: { postgres: { condition: service_healthy } }
+
+  sim:
+    profiles: [app]
+    restart: unless-stopped
+    build: { context: ., target: sim }
+    environment: { GATEWAY_WEBHOOK_SECRET: "${GATEWAY_WEBHOOK_SECRET:-dev-webhook-secret}", SIM_PORT: "4100" }
+    ports: ["4100:4100"]
+
+  api:
+    profiles: [app]
+    restart: unless-stopped
+    build: { context: ., target: api }
+    environment:
+      <<: *app-env
+      API_PORT: "4000"
+      CORS_ORIGIN: http://localhost:${WEB_PORT:-3100}
+      WEB_URL: http://localhost:${WEB_PORT:-3100}
+      PUBLIC_API_URL: http://localhost:4000
+      STORAGE_DIR: /app/storage
+    ports: ["4000:4000"]
+    volumes: [storage:/app/storage]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    profiles: [app]
+    restart: unless-stopped
+    build: { context: ., target: worker }
+    environment:
+      <<: *app-env
+      SIM_URL: http://sim:4100
+      GATEWAY_URL: http://sim:4100
+      GATEWAY_WEBHOOK_URL: http://api:4000/webhooks/gateway
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      sim: { condition: service_started }
+
+  web:
+    profiles: [app]
+    restart: unless-stopped
+    build: { context: ., target: web, args: { NEXT_PUBLIC_API_URL: http://localhost:4000 } }
+    ports: ["${WEB_PORT:-3100}:3100"]
+    depends_on: [api]
+
 volumes:
   pgdata:
+  storage:

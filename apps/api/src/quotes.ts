@@ -1,5 +1,5 @@
 import type { QuoteRequest, QuoteView } from "@cotaseg/contracts";
-import { Prisma, type PrismaClient } from "@cotaseg/database";
+import { Prisma, traceFields, type PrismaClient, type TraceMeta } from "@cotaseg/database";
 
 const include = { customer: true, results: { include: { provider: true }, orderBy: { provider: { name: "asc" } } } } as const;
 type QuoteWithResults = Prisma.QuoteGetPayload<{ include: typeof include }>;
@@ -41,7 +41,14 @@ export type CreateOutcome =
  * tudo numa transação: ou a cotação existe e as mensagens vão sair, ou nada existe.
  * Idempotency-Key repetida com o mesmo corpo devolve a cotação original; com corpo diferente, conflito.
  */
-export async function createQuote(db: PrismaClient, brokerId: string, key: string, data: QuoteRequest): Promise<CreateOutcome> {
+export async function createQuote(
+  db: PrismaClient,
+  brokerId: string,
+  key: string,
+  data: QuoteRequest,
+  opts: { trace?: TraceMeta; renewalOfId?: string } = {},
+): Promise<CreateOutcome> {
+  const { trace, renewalOfId } = opts;
   const hash = await requestHash(data);
   const existing = async (): Promise<CreateOutcome | null> => {
     const q = await db.quote.findUnique({ where: { brokerId_idempotencyKey: { brokerId, idempotencyKey: key } }, include });
@@ -55,9 +62,10 @@ export async function createQuote(db: PrismaClient, brokerId: string, key: strin
   try {
     const quote = await db.$transaction(async (tx) => {
       const { name, cpf, birthDate, cep } = data.customer;
+      // Cotar de novo para um cliente removido o traz de volta à carteira.
       const customer = await tx.customer.upsert({
         where: { brokerId_cpf: { brokerId, cpf } },
-        update: { name, birthDate, cep },
+        update: { name, birthDate, cep, deletedAt: null },
         create: { brokerId, name, cpf, birthDate, cep },
       });
       const providers = await tx.insuranceProvider.findMany({ where: { active: true } });
@@ -67,6 +75,7 @@ export async function createQuote(db: PrismaClient, brokerId: string, key: strin
           customerId: customer.id,
           idempotencyKey: key,
           requestHash: hash,
+          renewalOfId,
           request: { vehicle: data.vehicle, coverages: data.coverages },
           results: { create: providers.map((p) => ({ providerId: p.id })) },
           events: { create: { type: "quote.requested", payload: { providers: providers.map((p) => p.code) } } },
@@ -75,8 +84,8 @@ export async function createQuote(db: PrismaClient, brokerId: string, key: strin
       });
       await tx.outboxEvent.createMany({
         data: q.results.map((r) => ({
-          topic: "provider.job",
-          payload: { resultId: r.id, quoteId: q.id, providerCode: r.provider.code, attempt: 1 },
+          topic: "quote.job",
+          payload: { resultId: r.id, quoteId: q.id, providerCode: r.provider.code, attempt: 1, ...traceFields(trace) },
         })),
       });
       await tx.auditLog.create({ data: { userId: brokerId, action: "quote.create", resource: "quote", resourceId: q.id } });

@@ -5,6 +5,7 @@ import type { InsuranceProvider } from "./types";
 
 export * from "./types";
 export { CircuitBreaker, type CircuitState } from "./circuit-breaker";
+export { memoryBreaker, redisBreaker, type Breaker, type RedisBreakerOptions } from "./breaker";
 export { AtlasProvider, BorealProvider, CobaltoProvider };
 
 /** Registro de adapters. Seguradora nova = uma classe + uma linha aqui + uma linha no seed. */

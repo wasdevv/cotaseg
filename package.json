@@ -17,12 +17,19 @@
     "dev:worker": "bun run --cwd apps/worker dev",
     "dev:web": "bun run --cwd apps/web dev",
     "typecheck": "tsc -p tsconfig.json && bun run --cwd apps/web typecheck",
-    "test": "bun test"
+    "test": "bun test",
+    "test:e2e": "bun run e2e:db && playwright test",
+    "e2e:db": "cd packages/database && export DATABASE_URL=postgresql://cotaseg:cotaseg@localhost:5434/cotaseg_e2e && bunx prisma migrate deploy && bun src/reset-test-db.ts && bun src/seed.ts",
+    "load": "bun scripts/load-test.ts"
   },
   "devDependencies": {
+    "@cotaseg/billing": "workspace:*",
     "@cotaseg/contracts": "workspace:*",
     "@cotaseg/database": "workspace:*",
+    "@cotaseg/observability": "workspace:*",
     "@cotaseg/providers": "workspace:*",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
+    "@playwright/test": "1.64.1",
     "@types/amqplib": "^0.10.5",
     "@types/bun": "^1.2.0",
     "amqplib": "^0.10.4",
